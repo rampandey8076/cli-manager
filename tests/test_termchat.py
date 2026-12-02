@@ -258,7 +258,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                             self.assertIsInstance(app.screen, ui_client.EmojiSendScreen)
                             await pilot.click("#em-0-0")
                             await pilot.pause(0.1)
-                            self.assertIn("😀", app.w_input.value)
+                            self.assertTrue(any(em in app.w_input.value for em in ui_client.RECENT_EMOJIS))
                             app.w_input.value = ""
 
                             # ThemePickerScreen opens on /theme without args and applies chosen theme

@@ -437,15 +437,15 @@ class ReactScreen(ModalScreen):
     ]
     CSS = """
     ReactScreen { align: center middle; background: black 65%; }
-    #react-card { width: 68; max-width: 96%; height: auto; background: $tc-panel;
+    #react-card { width: 58; max-width: 94%; height: auto; background: $tc-panel;
                   border: round $tc-accent; padding: 1 2; }
     #react-head { height: auto; margin-bottom: 1; }
     .react-row { height: auto; align-horizontal: center; margin-bottom: 1; }
-    .emoji-btn { min-width: 10; width: auto; height: 1; padding: 0 1; margin: 0 1;
-                 background: $tc-bg; color: $tc-text; border: none; }
-    .emoji-btn:hover { background: $tc-accent 28%; color: $tc-accent; }
-    .emoji-btn.active { background: $tc-accent; color: $tc-bg; text-style: bold; }
-    #react-undo { min-width: 18; width: auto; height: 1; padding: 0 2; margin-bottom: 1;
+    .emoji-btn { min-width: 5; width: auto; height: 2; padding: 0 2; margin: 0 1;
+                 background: $tc-bg; color: $tc-text; border: none; content-align: center middle; }
+    .emoji-btn:hover { background: $tc-accent 28%; color: $tc-accent; text-style: bold; }
+    .emoji-btn.active { background: $tc-accent 30%; border: round $tc-accent; text-style: bold; }
+    #react-undo { min-width: 16; width: auto; height: 1; padding: 0 2; margin-bottom: 1;
                   background: $tc-red 16%; color: $tc-red; border: none; }
     #react-undo:hover { background: $tc-red 30%; text-style: bold; }
     #react-hint { height: 1; text-align: center; }
@@ -470,14 +470,14 @@ class ReactScreen(ModalScreen):
                 with Horizontal(classes="react-row"):
                     for idx in range(row_start, min(row_start + 5, len(self.choices))):
                         em = self.choices[idx]
-                        label, col = REACTION_META.get(em, ("", T["text"]))
+                        label, _ = REACTION_META.get(em, ("", T["text"]))
                         cls = "emoji-btn active" if em in self.active else "emoji-btn"
-                        lbl = Text.assemble((em + " ", col), (label, T["bg"] if em in self.active else T["text"]))
-                        yield Button(lbl, id=f"em-{idx}", compact=True, classes=cls)
+                        yield Button(em, id=f"em-{idx}", compact=True, classes=cls,
+                                     tooltip=f"{label} (press {0 if idx == 9 else idx + 1})")
             if self.active:
                 with Horizontal(classes="react-row"):
-                    yield Button("✕ Undo my reaction", id="react-undo", compact=True)
-            yield Static(Text("Click a reaction (click again to undo) or press 1-9 / 0   ·   Esc cancel", style=T["faint"]), id="react-hint")
+                    yield Button("✕ Undo", id="react-undo", compact=True)
+            yield Static(Text("Click an emoji to react / undo   ·   1-9 / 0   ·   Esc", style=T["faint"]), id="react-hint")
 
     def on_button_pressed(self, event: Button.Pressed):
         bid = event.button.id or ""
@@ -587,16 +587,50 @@ class ConfirmDeleteScreen(ModalScreen):
         self.dismiss(False)
 
 
-SEND_EMOJIS = [
-    ("😀", "Grinning"), ("😂", "Laughing"), ("🥹", "Touched"), ("😍", "Love"),
-    ("😎", "Cool"), ("🤔", "Thinking"), ("🤯", "Mind blown"), ("🥳", "Party"),
-    ("👍", "Thumbs up"), ("👎", "Thumbs down"), ("👏", "Clap"), ("🙌", "Celebrate"),
-    ("🙏", "Thanks"), ("💪", "Strong"), ("🤝", "Deal"), ("✌️", "Peace"),
-    ("🔥", "Fire"), ("🚀", "Ship"), ("✨", "Sparkles"), ("💯", "100"),
-    ("❤️", "Heart"), ("💚", "Green heart"), ("🎉", "Tada"), ("👀", "Looking"),
-    ("✅", "Done"), ("❌", "No"), ("⚠️", "Warning"), ("🐛", "Bug"),
-    ("⚡", "Fast"), ("🧠", "Smart"), ("☕", "Coffee"), ("🎧", "Audio"),
+EMOJI_CATEGORIES: list[tuple[str, str, list[tuple[str, str]]]] = [
+    ("smileys", "😀 Smileys", [
+        ("😀", "grinning smile happy"), ("😃", "smiley happy"), ("😄", "grin laugh"), ("😁", "beaming grin"),
+        ("😆", "laughing haha"), ("😅", "sweat smile"), ("😂", "joy laugh crying"), ("🤣", "rofl laugh"),
+        ("🥹", "touched tear happy"), ("😊", "blush smile"), ("😇", "angel innocent"), ("🙂", "slight smile"),
+        ("😉", "wink"), ("😌", "relieved calm"), ("😍", "heart eyes love"), ("🥰", "hearts love"),
+        ("😘", "kiss love"), ("😋", "yum tongue"), ("😜", "wink tongue"), ("🤪", "zany crazy"),
+        ("🤨", "raised eyebrow"), ("🧐", "monocle inspect"), ("🤓", "nerd glasses"), ("😎", "cool sunglasses"),
+        ("🤩", "star struck wow"), ("🥳", "party celebrate"), ("😏", "smirk"), ("😒", "unamused"),
+        ("😔", "pensive sad"), ("😢", "cry sad"), ("😭", "sob crying"), ("😤", "triumph huff"),
+        ("😡", "angry mad"), ("🤯", "mind blown explode"), ("😳", "flushed"), ("😱", "scream shock"),
+        ("🤗", "hug"), ("🤔", "thinking hmm"), ("🤭", "oops giggle"), ("🤫", "shh quiet"),
+        ("😴", "sleep tired"), ("🤢", "sick"), ("🤧", "sneeze"), ("😷", "mask"),
+    ]),
+    ("gestures", "👍 Gestures", [
+        ("👍", "thumbs up yes ok like"), ("👎", "thumbs down no dislike"), ("👏", "clap applause"), ("🙌", "raise hands celebrate"),
+        ("🤝", "handshake deal"), ("🙏", "pray thanks please"), ("✌️", "peace victory"), ("🤞", "fingers crossed luck"),
+        ("👌", "ok perfect"), ("🤌", "pinched fingers"), ("👋", "wave hello bye"), ("🤙", "call me shaka"),
+        ("💪", "strong muscle flex"), ("☝️", "point up"), ("👇", "point down"), ("👉", "point right"),
+        ("❤️", "red heart love"), ("🧡", "orange heart"), ("💛", "yellow heart"), ("💚", "green heart"),
+        ("💙", "blue heart"), ("💜", "purple heart"), ("🖤", "black heart"), ("💔", "broken heart"),
+        ("💯", "100 percent"), ("💥", "boom collision"), ("✨", "sparkles magic"), ("💫", "dizzy star"),
+    ]),
+    ("dev", "💻 Dev & Work", [
+        ("🔥", "fire lit hot"), ("🚀", "rocket launch ship"), ("⚡", "zap fast lightning"), ("💡", "idea bulb"),
+        ("🛠", "tools fix build"), ("🔧", "wrench fix"), ("⚙️", "gear settings"), ("🐞", "ladybug bug"),
+        ("🐛", "bug issue"), ("🧪", "test tube experiment"), ("💻", "laptop computer code"), ("🖥️", "desktop monitor"),
+        ("⌨️", "keyboard type"), ("📱", "phone mobile"), ("📡", "satellite signal"), ("🔒", "lock secure"),
+        ("🔓", "unlock"), ("🔑", "key"), ("📁", "folder"), ("📄", "file document"),
+        ("📝", "memo note edit"), ("📌", "pin"), ("📎", "paperclip attach"), ("🔍", "search find"),
+        ("📊", "chart stats"), ("✅", "check done ok"), ("❌", "cross error no"), ("⚠️", "warning alert"),
+        ("⏳", "hourglass wait"), ("☕", "coffee break"), ("🎧", "headphones audio"), ("🎉", "tada party"),
+    ]),
 ]
+SEND_EMOJIS = [item for _, _, items in EMOJI_CATEGORIES for item in items]
+RECENT_EMOJIS: list[str] = ["😂", "🥹", "👍", "❤️", "🔥", "🚀", "🙏", "🎉"]
+
+
+class EmojiTileButton(Button):
+    can_focus = False
+
+    def __init__(self, emoji: str, **kwargs):
+        self.emoji = emoji
+        super().__init__(emoji, compact=True, flat=True, **kwargs)
 
 
 class VoicePlayButton(Button):
@@ -711,49 +745,103 @@ class VoiceSkipButton(Button):
 
 
 class EmojiSendScreen(ModalScreen):
-    """Pick any emoji/icon to insert into the message composer."""
+    """WhatsApp-style emoji picker with category tabs, live search, and recent emojis."""
 
     BINDINGS = [Binding("escape", "cancel", "Close")]
     CSS = """
     EmojiSendScreen { align: center middle; background: black 65%; }
-    #react-box { width: 76; max-width: 96%; height: auto; max-height: 90%; background: $tc-panel;
-                 border: round $tc-accent; padding: 1 2; }
-    #react-title { height: 1; }
-    #react-preview { height: 1; margin-bottom: 1; }
-    #react-grid { height: auto; max-height: 18;
-                  scrollbar-background: $tc-panel; scrollbar-color: $tc-edge;
-                  scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
-    .react-row { height: auto; align-horizontal: center; margin-bottom: 1; }
-    .react-pick { min-width: 15; width: 1fr; height: 1; padding: 0 1; margin: 0 1;
-                  background: $tc-bg; color: $tc-text; border: none; content-align: left middle; }
-    .react-pick:hover { background: $tc-accent 25%; color: $tc-accent; text-style: bold; }
-    .react-pick:focus { background: $tc-accent 20%; color: $tc-accent; }
-    #react-foot { height: auto; margin-top: 1; align-horizontal: right; }
+    #em-box { width: 62; max-width: 96%; height: 26; max-height: 90%; background: $tc-panel;
+              border: round $tc-accent; padding: 1 2; }
+    #em-tabs { height: 1; margin-bottom: 1; }
+    .em-tab { min-width: 8; width: 1fr; height: 1; padding: 0 1; margin-right: 1;
+              background: $tc-bg; color: $tc-muted; border: none; content-align: center middle; }
+    .em-tab:hover { background: $tc-accent 20%; color: $tc-accent; }
+    .em-tab.active { background: $tc-accent 25%; color: $tc-accent; text-style: bold; }
+    #em-search { background: $tc-bg; border: round $tc-edge; color: $tc-text; margin-bottom: 1; }
+    #em-search:focus { border: round $tc-accent; }
+    #em-grid { height: 1fr; background: $tc-bg; border: round $tc-edge; padding: 0 1;
+               scrollbar-background: $tc-bg; scrollbar-color: $tc-edge;
+               scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
+    .em-sec { height: 1; color: $tc-muted; margin-top: 1; }
+    .em-row { height: auto; align-horizontal: left; margin-bottom: 0; }
+    .em-tile { min-width: 5; width: 6; height: 2; padding: 0; margin: 0 1 0 0;
+               background: transparent; color: $tc-text; border: none; content-align: center middle; }
+    .em-tile:hover { background: $tc-accent 28%; text-style: bold; }
+    #em-foot { height: 1; margin-top: 1; align-horizontal: right; }
     #em-cancel { min-width: 10; width: auto; height: 1; padding: 0 2; border: none;
                  background: $tc-bg; color: $tc-muted; }
     #em-cancel:hover { color: $tc-text; background: $tc-edge; }
     """
 
+    def __init__(self):
+        super().__init__()
+        self.cat = "all"
+
     def compose(self) -> ComposeResult:
-        with Vertical(id="react-box"):
-            yield Static(Text("Send Icon / Emoji", style=f"bold {T['accent']}"), id="react-title")
-            yield Static(Text("Click any icon to insert into your message   ·   Esc close", style=T["muted"]), id="react-preview")
-            with VerticalScroll(id="react-grid"):
-                for row in range(0, len(SEND_EMOJIS), 4):
-                    with Horizontal(classes="react-row"):
-                        for idx, (em, lbl) in enumerate(SEND_EMOJIS[row:row + 4], start=row):
-                            yield Button(f"{em} {lbl}", id=f"em-{row}-{idx}", compact=True, classes="react-pick")
-            with Horizontal(id="react-foot"):
+        with Vertical(id="em-box"):
+            with Horizontal(id="em-tabs"):
+                for cid, lbl in [("all", "🌐 All"), ("smileys", "😀 Smileys"), ("gestures", "👍 Gestures"), ("dev", "💻 Dev")]:
+                    cls = "em-tab active" if cid == self.cat else "em-tab"
+                    yield Button(lbl, id=f"emtab-{cid}", compact=True, classes=cls)
+            yield Input(placeholder="🔍 Search emoji (e.g. fire, heart, laugh, bug)...", id="em-search")
+            yield VerticalScroll(id="em-grid")
+            with Horizontal(id="em-foot"):
                 yield Button("Close", id="em-cancel", compact=True)
 
-    def on_button_pressed(self, event: Button.Pressed):
-        bid = event.button.id or ""
+    async def on_mount(self):
+        self.query_one("#em-search", Input).focus()
+        await self._render_grid("")
+
+    async def _render_grid(self, query: str):
+        q = query.strip().lower()
+        grid = self.query_one("#em-grid", VerticalScroll)
+        await grid.remove_children()
+        tile_counter = 0
+
+        async def _mount_section(title: str, items: list[tuple[str, str]]):
+            nonlocal tile_counter
+            if not items:
+                return
+            await grid.mount(Static(Text(title, style=f"bold {T['muted']}"), classes="em-sec"))
+            for r in range(0, len(items), 8):
+                chunk = items[r:r + 8]
+                btns = []
+                for em, desc in chunk:
+                    bid = "em-0-0" if tile_counter == 0 else f"em-t-{tile_counter}"
+                    tile_counter += 1
+                    btns.append(EmojiTileButton(em, id=bid, classes="em-tile", tooltip=desc.split()[0].title()))
+                await grid.mount(Horizontal(*btns, classes="em-row"))
+
+        if not q and self.cat == "all" and RECENT_EMOJIS:
+            await _mount_section("Recent", [(e, "recent") for e in RECENT_EMOJIS[:8]])
+        for cid, title, items in EMOJI_CATEGORIES:
+            if self.cat != "all" and cid != self.cat:
+                continue
+            filtered = [(em, desc) for em, desc in items if not q or q in desc.lower() or q in em]
+            await _mount_section(title, filtered)
+
+    async def on_input_changed(self, event: Input.Changed):
+        if event.input.id == "em-search":
+            await self._render_grid(event.value)
+
+    async def on_button_pressed(self, event: Button.Pressed):
+        btn = event.button
+        if isinstance(btn, EmojiTileButton):
+            em = btn.emoji
+            if em in RECENT_EMOJIS:
+                RECENT_EMOJIS.remove(em)
+            RECENT_EMOJIS.insert(0, em)
+            del RECENT_EMOJIS[12:]
+            self.dismiss(em)
+            return
+        bid = btn.id or ""
         if bid == "em-cancel":
             self.dismiss(None)
-            return
-        if bid.startswith("em-"):
-            idx = int(bid.rsplit("-", 1)[-1])
-            self.dismiss(SEND_EMOJIS[idx][0])
+        elif bid.startswith("emtab-"):
+            self.cat = bid[6:]
+            for b in self.query(".em-tab"):
+                b.set_class(b.id == bid, "active")
+            await self._render_grid(self.query_one("#em-search", Input).value)
 
     def action_cancel(self):
         self.dismiss(None)
