@@ -1634,8 +1634,8 @@ class JoinApp(App):
                     yield Static("Used to encrypt your group conversations.", classes="join-hint")
                     yield Static("", id="join-err")
                     with Horizontal(id="join-actions"):
-                        yield Button("[ Join workspace ]", id="join-submit", compact=True)
-                        yield Button("[ Host a workspace ]", id="join-host", compact=True)
+                        yield Button(Text("[ Join workspace ]", style=f"bold {T['bg']}"), id="join-submit", compact=True, flat=True)
+                        yield Button(Text("[ Host a workspace ]", style=T["text"]), id="join-host", compact=True, flat=True)
                 yield Static("Server and name are remembered. Passwords are not.", id="join-note")
         yield Footer()
 

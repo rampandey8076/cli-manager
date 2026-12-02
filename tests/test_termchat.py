@@ -560,6 +560,8 @@ class VoiceAndIconTests(unittest.TestCase):
                     async with app.run_test(size=(100, 32)) as pilot:
                         await pilot.pause(0.1)
                         self.assertEqual(app.theme_name, "dracula")
+                        self.assertIn("Join workspace", str(app.query_one("#join-submit", ui_client.Button).render()))
+                        self.assertIn("Host a workspace", str(app.query_one("#join-host", ui_client.Button).render()))
                         await pilot.click("#join-submit")
                         await pilot.pause(0.05)
                         self.assertTrue(app.query_one("#join-err").has_class("show"))
