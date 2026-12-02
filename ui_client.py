@@ -196,6 +196,7 @@ DEFAULT_ICONS = {
     "react": "☺", "reply": "↩", "file": "▫", "folder": "▤",
     "lock": "◆", "globe": "◈", "close": "✕", "check": "✔",
     "mic": "🎙", "play": "▶", "emoji": "😀",
+    "edit": "✎", "search": "⌕", "rewind": "↺", "theme": "◐",
 }
 
 
@@ -480,7 +481,7 @@ class MessageBox(Vertical):
                 yield MsgButton(ICONS["reply"], "reply", self.msg_mid, self.msg_author, self.msg_snippet,
                                 self.msg_peer, tooltip="Reply to message")
                 if self.mine:
-                    yield MsgButton("✎", "edit", self.msg_mid, self.msg_author, self.msg_snippet,
+                    yield MsgButton(ICONS["edit"], "edit", self.msg_mid, self.msg_author, self.msg_snippet,
                                     self.msg_peer, tooltip="Edit message")
                     yield MsgButton(ICONS["close"], "delete", self.msg_mid, self.msg_author, self.msg_snippet,
                                     self.msg_peer, tooltip="Delete for everyone")
@@ -598,7 +599,7 @@ class EditScreen(ModalScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="edit-card"):
-            yield Static(Text.assemble(("✎ Edit message", f"bold {T['accent']}"),
+            yield Static(Text.assemble((f"{ICONS['edit']} Edit message", f"bold {T['accent']}"),
                                        ("   Ctrl+S save · Esc cancel", T["faint"])), id="edit-title")
             yield TextArea(self.initial_text, id="edit-area", show_line_numbers=False)
             with Horizontal(id="edit-actions"):
@@ -856,7 +857,7 @@ class ThemePickerScreen(ModalScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="th-card"):
-            yield Static(Text("◆ Choose Theme", style=f"bold {T['accent']}"), id="th-title")
+            yield Static(Text(f"{ICONS['theme']} Choose Theme", style=f"bold {T['accent']}"), id="th-title")
             yield Static(Text("Click a theme or press Enter   ·   Esc cancel", style=T["muted"]), id="th-sub")
             for name, pal in THEMES.items():
                 is_cur = name == self.current_theme
@@ -931,7 +932,7 @@ class SearchScreen(ModalScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="sr-card"):
-            yield Static(Text.assemble(("⌕ Search Chat History", f"bold {T['accent']}"),
+            yield Static(Text.assemble((f"{ICONS['search']} Search Chat History", f"bold {T['accent']}"),
                                        ("   Enter jump to top match · Esc close", T["faint"])), id="sr-title")
             yield Input(value=self.initial_query, placeholder="Filter by message text, @user, or code...", id="sr-input")
             yield Static("", id="sr-count")
@@ -1244,7 +1245,7 @@ class PasteScreen(ModalScreen):
         self.lang = (lang or "text").lower()
 
     def _title_text(self) -> Text:
-        return Text.assemble(("</> Share a code snippet", f"bold {T['accent']}"),
+        return Text.assemble((f"{ICONS['code']} Share a code snippet", f"bold {T['accent']}"),
                              (f"   language: {self.lang}", T["muted"]))
 
     def compose(self) -> ComposeResult:
@@ -2229,7 +2230,7 @@ class ChatApp(App):
                                    compact=True, flat=True, tooltip="Jump back 10s")
             fwd = VoiceSkipButton(btn, 10.0, label="+10s", classes="voice-skip",
                                   compact=True, flat=True, tooltip="Jump forward 10s")
-            rew = VoiceRewindButton(btn, label="↺", classes="voice-rewind",
+            rew = VoiceRewindButton(btn, label=ICONS["rewind"], classes="voice-rewind",
                                     compact=True, flat=True, tooltip="Rewind to start (0:00)")
             self.mount_row(Vertical(Static(t), seek, Horizontal(btn, back, fwd, rew, classes="voice-controls"),
                                     classes="b file"),
