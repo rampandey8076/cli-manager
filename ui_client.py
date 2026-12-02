@@ -376,12 +376,27 @@ class OfflineActionButton(Button):
         self.target = target
 
 
+class ReactPillButton(Button):
+    """Clickable reaction pill at the bottom of a message bubble (1-click toggle/undo)."""
+
+    can_focus = False
+
+    def __init__(self, mid: int, emoji: str, count: int, mine: bool, peer: str | None = None):
+        cls = "react-pill mine" if mine else "react-pill"
+        super().__init__(f"{emoji} {count}", compact=True, flat=True, classes=cls,
+                         tooltip="Click to toggle / undo reaction")
+        self.msg_mid = mid
+        self.emoji = emoji
+        self.msg_peer = peer
+
+
 class MessageBox(Vertical):
     """Interactive rounded chat card with inline header actions (☺ / ↩ / ✎ / ✕) and message body."""
 
     def __init__(self, head_renderable, body_renderable, classes: str, mid: int | None = None,
                  author: str = "", snippet: str = "", peer: str | None = None,
-                 can_act: bool = False, mine: bool = False, deleted: bool = False):
+                 can_act: bool = False, mine: bool = False, deleted: bool = False,
+                 react_pills: list[tuple[str, int, bool]] | None = None):
         super().__init__(classes=classes)
         self.head_renderable = head_renderable
         self.body_renderable = body_renderable
@@ -392,6 +407,7 @@ class MessageBox(Vertical):
         self.mine = mine
         self.deleted = deleted
         self.can_act = can_act and (mid is not None) and (not deleted)
+        self.react_pills = react_pills or []
 
     def compose(self) -> ComposeResult:
         with Horizontal(classes="msg-head"):
@@ -407,12 +423,27 @@ class MessageBox(Vertical):
                     yield MsgButton(ICONS["close"], "delete", self.msg_mid, self.msg_author, self.msg_snippet,
                                     self.msg_peer, tooltip="Delete for everyone")
         yield Static(self.body_renderable, classes="msg-body")
+        with Horizontal(classes="react-pills" if self.react_pills else "react-pills empty"):
+            for em, cnt, mine in self.react_pills:
+                yield ReactPillButton(self.msg_mid, em, cnt, mine, self.msg_peer)
 
-    def update_message(self, head_renderable, body_renderable, deleted: bool = False):
+    def update_message(self, head_renderable, body_renderable, deleted: bool = False,
+                       react_pills: list[tuple[str, int, bool]] | None = None):
         self.head_renderable = head_renderable
         self.body_renderable = body_renderable
         self.query_one(".msg-meta", Static).update(head_renderable)
         self.query_one(".msg-body", Static).update(body_renderable)
+        if react_pills is not None:
+            self.react_pills = react_pills
+            try:
+                bar = self.query_one(".react-pills", Horizontal)
+                bar.set_class(not react_pills, "empty")
+                for child in list(bar.children):
+                    child.remove()
+                for em, cnt, mine in react_pills:
+                    bar.mount(ReactPillButton(self.msg_mid, em, cnt, mine, self.msg_peer))
+            except NoMatches:
+                pass
         if deleted and not self.deleted:
             self.deleted = True
             self.can_act = False
@@ -474,15 +505,20 @@ class ReactScreen(ModalScreen):
                         cls = "emoji-btn active" if em in self.active else "emoji-btn"
                         yield Button(em, id=f"em-{idx}", compact=True, classes=cls,
                                      tooltip=f"{label} (press {0 if idx == 9 else idx + 1})")
+                    if row_start == 5:
+                        yield Button("➕", id="react-more", compact=True, classes="emoji-btn",
+                                     tooltip="Pick any emoji from WhatsApp picker")
             if self.active:
                 with Horizontal(classes="react-row"):
                     yield Button("✕ Undo", id="react-undo", compact=True)
-            yield Static(Text("Click an emoji to react / undo   ·   1-9 / 0   ·   Esc", style=T["faint"]), id="react-hint")
+            yield Static(Text("Click an emoji or ➕ for more   ·   1-9 / 0   ·   Esc", style=T["faint"]), id="react-hint")
 
     def on_button_pressed(self, event: Button.Pressed):
         bid = event.button.id or ""
         if bid == "react-undo":
             self.dismiss("__UNDO__")
+        elif bid == "react-more":
+            self.dismiss("__MORE__")
         elif bid.startswith("em-"):
             self.dismiss(self.choices[int(bid.split("-", 1)[1])])
 
@@ -1373,6 +1409,12 @@ Screen { background: $tc-bg; layers: base overlay; }
            background: transparent; color: $tc-faint; border: none; }
 .act-btn:hover { background: $tc-accent 25%; color: $tc-accent; text-style: bold; }
 .act-btn:focus { background: transparent; color: $tc-accent; }
+.react-pills { width: auto; height: auto; margin-top: 1; }
+.react-pills.empty { display: none; }
+.react-pill { min-width: 5; width: auto; height: 1; padding: 0 1; margin-right: 1;
+              background: $tc-panel; color: $tc-text; border: none; }
+.react-pill:hover { background: $tc-accent 25%; color: $tc-accent; }
+.react-pill.mine { background: $tc-code; color: $tc-accent; text-style: bold; }
 
 #typing { height: 1; padding: 0 3; background: $tc-bg; }
 #jump-bar { display: none; height: 1; padding: 0 3; background: $tc-bg; align-horizontal: right; }
@@ -1524,6 +1566,7 @@ class ChatApp(App):
         self._history_enc_ok = 0
         self._db: ClientDB | None = None
         self.max_mid = 0
+        self._gkey_updated = False
         self.input_history: list[str] = []
         self._hist_idx: int | None = None
         self._hist_draft: str = ""
@@ -2102,6 +2145,12 @@ class ChatApp(App):
             self._unseen_below += 1
             self._show_jump_bar()
 
+    def _react_pills(self, mid) -> list[tuple[str, int, bool]]:
+        r = self.reactions.get(mid)
+        if not r:
+            return []
+        return [(em, len(names), self.username in names) for em, names in r.items() if names]
+
     def reaction_line(self, mid):
         r = self.reactions.get(mid)
         if not r:
@@ -2157,9 +2206,6 @@ class ChatApp(App):
                 cls += " has-code"
             if not mine and re.search(rf"(?<!\w)@{re.escape(self.username)}\b", clean_text, re.I):
                 cls += " mention"
-        rl = self.reaction_line(d.get("mid"))
-        if rl:
-            parts.append(rl)
         return head, Group(*parts), cls, mine, tag != "(locked)", snippet
 
     def build_private(self, d):
@@ -2198,9 +2244,6 @@ class ChatApp(App):
             cls = f"private {'mine' if mine else 'theirs'}"
             if FENCE.search(clean_text):
                 cls += " has-code"
-        rl = self.reaction_line(d.get("mid"))
-        if rl:
-            parts.append(rl)
         if mine:
             foot = Text()
             if d.get("queued"):
@@ -2225,7 +2268,8 @@ class ChatApp(App):
             mid = d.get("mid")
             bub = MessageBox(head, body, classes=f"b {cls}", mid=mid, author=d["name"],
                              snippet=snippet, peer=None, can_act=can_act,
-                             mine=mine, deleted=bool(d.get("deleted")))
+                             mine=mine, deleted=bool(d.get("deleted")),
+                             react_pills=self._react_pills(mid))
             self.mount_row(bub, "right" if mine else "left")
             if mid is not None:
                 self.bubbles[mid] = (bub, s)
@@ -2237,7 +2281,8 @@ class ChatApp(App):
             peer = d["to"] if mine else d["frm"]
             bub = MessageBox(head, body, classes=f"b {cls}", mid=mid, author=d["frm"],
                              snippet=snippet, peer=peer, can_act=can_act,
-                             mine=mine, deleted=bool(d.get("deleted")))
+                             mine=mine, deleted=bool(d.get("deleted")),
+                             react_pills=self._react_pills(mid))
             self.mount_row(bub, "right" if mine else "left")
             if mid is not None:
                 self.bubbles[mid] = (bub, s)
@@ -2329,7 +2374,8 @@ class ChatApp(App):
         res = self.build_chat(s["d"]) if s["k"] == "chat" else self.build_private(s["d"])
         head, body = res[0], res[1]
         if isinstance(bub, MessageBox):
-            bub.update_message(head, body, deleted=bool(s["d"].get("deleted")))
+            bub.update_message(head, body, deleted=bool(s["d"].get("deleted")),
+                               react_pills=self._react_pills(mid))
         else:
             bub.update(body)
 
@@ -2432,7 +2478,10 @@ class ChatApp(App):
                 if ch.get("type") == "challenge":
                     salt = ch.get("salt", "")
                     if self._password and salt:
-                        self.gkey = group_key(self._password, salt)
+                        new_gkey = group_key(self._password, salt)
+                        if new_gkey != self.gkey:
+                            self.gkey = new_gkey
+                            self._gkey_updated = True
                     proof = make_dh_proof(self.priv, ch["srv_pub"], ch["nonce"], self.username)
                 await ws.send(json.dumps({
                     "type": "join",
@@ -2483,6 +2532,9 @@ class ChatApp(App):
         self.was_joined = True
         self.min_splash_done = True
         self.close_splash()
+        if self._gkey_updated:
+            self._gkey_updated = False
+            self.run_worker(self.rebuild_chat(), group="ui")
 
     # ---- incoming ----
     def read_group(self, d):
@@ -3026,6 +3078,13 @@ class ChatApp(App):
 
     async def on_button_pressed(self, event: Button.Pressed):
         btn = event.button
+        if isinstance(btn, ReactPillButton):
+            if self.joined and btn.msg_mid is not None:
+                payload = {"type": "react", "mid": btn.msg_mid, "emoji": btn.emoji}
+                if btn.msg_peer:
+                    payload["to"] = btn.msg_peer
+                self.run_worker(self.send_json(payload), group="net")
+            return
         if isinstance(btn, MsgButton):
             if not self.joined:
                 self.add_error("Not connected to the server yet")
@@ -3034,6 +3093,17 @@ class ChatApp(App):
                 active = {em for em, who in self.reactions.get(btn.msg_mid, {}).items() if self.username in who}
 
                 def on_pick(res, mid=btn.msg_mid, peer=btn.msg_peer, cur_active=sorted(active)):
+                    if res == "__MORE__":
+                        def on_any_emoji(em, m=mid, p=peer):
+                            if em and self.joined:
+                                payload = {"type": "react", "mid": m, "emoji": em}
+                                if p:
+                                    payload["to"] = p
+                                self.run_worker(self.send_json(payload), group="net")
+                            if not self.splash_open:
+                                self.w_input.focus()
+                        self.push_screen(EmojiSendScreen(), on_any_emoji)
+                        return
                     if res == "__UNDO__" and self.joined:
                         for em in cur_active:
                             payload = {"type": "react", "mid": mid, "emoji": em}
