@@ -79,7 +79,8 @@ def _check_server_password(ep, password: str):
         kw = {}
         if ep.scheme == "wss":
             if ep.verify_ca:
-                kw["ssl"] = ssl.create_default_context()
+                from invite import verified_ssl_context
+                kw["ssl"] = verified_ssl_context()
             else:
                 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
                 ctx.check_hostname = False

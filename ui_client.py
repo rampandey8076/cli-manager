@@ -66,7 +66,7 @@ from crypto import (
     unseal_bytes,
 )
 from db import ClientDB
-from invite import Endpoint, encode_invite, lan_ip, parse_address
+from invite import Endpoint, encode_invite, lan_ip, parse_address, verified_ssl_context
 from voice import fmt_duration, play_audio_blocking, start_playback, start_recording, stop_playback, stop_recording, wav_duration
 
 
@@ -825,21 +825,22 @@ class EmojiSendScreen(ModalScreen):
     BINDINGS = [Binding("escape", "cancel", "Close")]
     CSS = """
     EmojiSendScreen { align: center middle; background: black 65%; }
-    #em-box { width: 62; max-width: 96%; height: 26; max-height: 90%; background: $tc-panel;
+    #em-box { width: 70; max-width: 96%; height: 26; max-height: 90%; background: $tc-panel;
               border: round $tc-accent; padding: 1 2; }
     #em-tabs { height: 1; margin-bottom: 1; }
-    .em-tab { min-width: 8; width: 1fr; height: 1; padding: 0 1; margin-right: 1;
+    .em-tab { min-width: 10; width: 1fr; height: 1; padding: 0 1; margin-right: 1;
               background: $tc-bg; color: $tc-muted; border: none; content-align: center middle; }
     .em-tab:hover { background: $tc-accent 20%; color: $tc-accent; }
     .em-tab.active { background: $tc-accent 25%; color: $tc-accent; text-style: bold; }
     #em-search { background: $tc-bg; border: round $tc-edge; color: $tc-text; margin-bottom: 1; }
     #em-search:focus { border: round $tc-accent; }
     #em-grid { height: 1fr; background: $tc-bg; border: round $tc-edge; padding: 0 1;
+               overflow-x: hidden;
                scrollbar-background: $tc-bg; scrollbar-color: $tc-edge;
                scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
     .em-sec { height: 1; color: $tc-muted; margin-top: 1; }
-    .em-row { height: auto; align-horizontal: left; margin-bottom: 0; }
-    .em-tile { min-width: 5; width: 6; height: 2; padding: 0; margin: 0 1 0 0;
+    .em-row { width: 1fr; height: auto; align-horizontal: left; margin-bottom: 0; overflow-x: hidden; }
+    .em-tile { min-width: 5; width: 5; height: 2; padding: 0; margin: 0 1 0 0;
                background: transparent; color: $tc-text; border: none; content-align: center middle; }
     .em-tile:hover { background: $tc-accent 28%; text-style: bold; }
     #em-foot { height: 1; margin-top: 1; align-horizontal: right; }
@@ -1446,10 +1447,10 @@ Screen { background: $tc-bg; layers: base overlay; }
 .b.private.theirs { background: $tc-violet 12%; border: round $tc-violet; }
 .b.private.mine { background: $tc-violet 18%; border: round $tc-violet; }
 .b.mention { background: $tc-amber 14%; border: round $tc-amber; }
-.b.locked { background: $tc-red 12%; border: round $tc-red; }
+.b.locked { min-width: 32; background: $tc-red 12%; border: round $tc-red; }
 .b.file { background: $tc-green 10%; border: round $tc-green; }
-.b.err { background: $tc-red 12%; border: round $tc-red; }
-.b.info { background: $tc-panel; border: round $tc-amber; }
+.b.err { min-width: 24; background: $tc-red 12%; border: round $tc-red; }
+.b.info { min-width: 24; background: $tc-panel; border: round $tc-amber; }
 .b.highlight { background: $tc-amber 28%; border: round $tc-amber; }
 .b.welcome { width: 74; max-width: 94%; background: $tc-panel; border: round $tc-accent; padding: 1 3; }
 .sys { width: 1fr; height: auto; color: $tc-faint; text-align: center; margin-bottom: 1; }
@@ -2570,7 +2571,7 @@ class ChatApp(App):
         kw = {}
         if self.scheme == "wss":
             if self.verify_ca:
-                kw["ssl"] = ssl.create_default_context()
+                kw["ssl"] = verified_ssl_context()
             else:
                 ctx = ssl.create_default_context()
                 ctx.check_hostname = False
