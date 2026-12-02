@@ -35,7 +35,18 @@ from cryptography.x509.oid import NameOID
 from websockets.asyncio.server import serve, broadcast
 from websockets.exceptions import ConnectionClosed
 
+from db import ServerDB
+
 DATA_FILE = Path(os.environ.get("TERMCHAT_DATA", Path(__file__).with_name("termchat_data.json")))
+_DB: ServerDB | None = None
+
+
+def get_db() -> ServerDB:
+    global _DB
+    db_path = DATA_FILE.with_suffix(".db")
+    if _DB is None or _DB.db_path != db_path:
+        _DB = ServerDB(db_path)
+    return _DB
 CLIENTS = {}      # websocket -> {"name": str, "pub": str}   (online users)
 KEYS = {}         # name -> public key                        (everyone who ever joined)
 HISTORY = []      # last group messages (JSON strings)
@@ -77,26 +88,20 @@ def prune_reactions():
 
 def load():
     try:
-        d = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+        d = get_db().load_all(legacy_json=DATA_FILE)
         KEYS.update(d.get("keys", {}))
         HISTORY.extend(d.get("history", []))
         INBOX.update(d.get("inbox", {}))
         REACTIONS.update(d.get("reactions", {}))
         STATE["next"] = int(d.get("next", 1))
         STATE["pw_tag"] = str(d.get("pw_tag", ""))
-    except FileNotFoundError:
-        pass
     except Exception as e:
-        print(f"Could not read {DATA_FILE.name} ({e}); starting fresh.")
+        print(f"Could not read database ({e}); starting fresh.")
 
 
 def save():
     try:
-        tmp = DATA_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"keys": KEYS, "history": HISTORY, "inbox": INBOX,
-                                   "reactions": REACTIONS, "next": STATE["next"],
-                                   "pw_tag": STATE["pw_tag"]}), encoding="utf-8")
-        os.replace(tmp, DATA_FILE)
+        get_db().save_all(KEYS, HISTORY, INBOX, REACTIONS, STATE["next"], STATE["pw_tag"])
     except OSError as e:
         print(f"Warning: could not save data ({e}).")
 
@@ -170,6 +175,7 @@ async def handler(ws):
         name = str(data.get("name", "")).strip().lower()[:20]
         pub = str(data.get("pub", ""))[:200]
         pw_tag = str(data.get("pw_tag", ""))[:64]
+        since_mid = _parse_mid({"mid": data.get("since_mid", 0)})
         if not name or " " in name or not pub:
             await ws.send(pack(type="error", text="Invalid name (no spaces) or missing key."))
             return
@@ -198,13 +204,23 @@ async def handler(ws):
             await ws.send(pack(type="server_info", public_url=PUBLIC_URL["url"]))
 
         if HISTORY:
-            await ws.send(pack(type="system", text="--- recent group messages ---"))
+            missed = []
             for m in HISTORY:
-                await ws.send(m)
-            react = {k: v for k, v in REACTIONS.items() if v}
-            if react:
-                await ws.send(pack(type="reactions", data=react))
-            await ws.send(pack(type="system", text="--- end of history ---"))
+                if since_mid > 0:
+                    try:
+                        if int(json.loads(m).get("mid", 0)) <= since_mid:
+                            continue
+                    except Exception:
+                        pass
+                missed.append(m)
+            if missed:
+                await ws.send(pack(type="system", text="--- recent group messages ---"))
+                for m in missed:
+                    await ws.send(m)
+                react = {k: v for k, v in REACTIONS.items() if v}
+                if react:
+                    await ws.send(pack(type="reactions", data=react))
+                await ws.send(pack(type="system", text="--- end of history ---"))
         pending = INBOX.get(name, [])
         if pending:
             await ws.send(pack(type="system", text=f"--- {len(pending)} private message(s) while you were offline ---"))
@@ -250,16 +266,32 @@ async def handler(ws):
                         await ws.send(pack(**msg, queued=True))
 
             elif kind == "file" and data.get("ct") and len(str(data["ct"])) <= MAX_FILE:
-                ct = str(data["ct"])                       # encrypted file, never stored
+                ct = str(data["ct"])
+                is_voice = bool(data.get("voice"))
                 if data.get("to"):
                     to = str(data["to"]).strip().lower()
                     target = find_user(to)
-                    if not target:
+                    if is_voice and to in KEYS:
+                        msg = pack(type="file", frm=name, to=to, ts=now, mid=new_mid(), voice=True, ct=ct)
+                        if target:
+                            await target.send(msg)
+                        else:
+                            INBOX.setdefault(to, []).append(msg)
+                            del INBOX[to][:-MAX_INBOX]
+                            save()
+                    elif not target:
                         await ws.send(pack(type="error", text=f"'{to}' is offline. Files can only be sent to people who are online."))
                     else:
                         await target.send(pack(type="file", frm=name, to=to, ct=ct))
                 else:
-                    broadcast([w for w in CLIENTS if w is not ws], pack(type="file", frm=name, ct=ct))
+                    if is_voice:
+                        msg = pack(type="file", frm=name, ts=now, mid=new_mid(), voice=True, ct=ct)
+                        HISTORY.append(msg)
+                        del HISTORY[:-MAX_HISTORY]
+                        save()
+                        broadcast([w for w in CLIENTS if w is not ws], msg)
+                    else:
+                        broadcast([w for w in CLIENTS if w is not ws], pack(type="file", frm=name, ct=ct))
 
             elif kind == "typing":                         # live only, never stored
                 broadcast([w for w in CLIENTS if w is not ws], pack(type="typing", name=name))
