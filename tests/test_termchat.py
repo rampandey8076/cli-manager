@@ -252,10 +252,54 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                             # Emoji/icon picker inserts chosen icon into composer #input
                             await pilot.click("#btn-emoji")
                             await pilot.pause(0.1)
+                            self.assertIsInstance(app.screen, ui_client.EmojiSendScreen)
                             await pilot.click("#em-0-0")
                             await pilot.pause(0.1)
                             self.assertIn("😀", app.w_input.value)
                             app.w_input.value = ""
+
+                            # ThemePickerScreen opens on /theme without args and applies chosen theme
+                            await app.submit_text("/theme")
+                            await pilot.pause(0.1)
+                            self.assertIsInstance(app.screen, ui_client.ThemePickerScreen)
+                            await pilot.click("#th-nord")
+                            await pilot.pause(0.15)
+                            self.assertEqual(app.theme_name, "nord")
+                            await app.submit_text("/theme dracula")
+                            await pilot.pause(0.15)
+                            self.assertEqual(app.theme_name, "dracula")
+
+                            # PasteScreen language selector + Send button
+                            await pilot.click("#btn-code")
+                            await pilot.pause(0.1)
+                            self.assertIsInstance(app.screen, ui_client.PasteScreen)
+                            await pilot.click("#pl-rust")
+                            app.screen.query_one("#code", ui_client.TextArea).text = "fn main() {}"
+                            await pilot.click("#paste-send")
+                            await pilot.pause(0.2)
+                            self.assertTrue(any("```rust" in ui_client.unseal(gkey, s["d"]["ct"])
+                                                for s in app.items if s.get("k") == "chat" and s["d"].get("ct")))
+
+                            # SearchScreen filters and jumps to message
+                            await app.submit_text("/search hello")
+                            await pilot.pause(0.1)
+                            self.assertIsInstance(app.screen, ui_client.SearchScreen)
+                            sr_btns = list(app.screen.query(".sr-item"))
+                            self.assertTrue(len(sr_btns) >= 1)
+                            await pilot.click(sr_btns[0])
+                            await pilot.pause(0.1)
+                            self.assertNotIsInstance(app.screen, ui_client.SearchScreen)
+
+                            # Input history (Up/Down) and sidebar toggle (Ctrl+B)
+                            app.w_input.focus()
+                            await pilot.press("up")
+                            self.assertEqual(app.w_input.value, "/search hello")
+                            await pilot.press("down")
+                            self.assertEqual(app.w_input.value, "")
+                            await pilot.press("ctrl+b")
+                            self.assertFalse(app.query_one("#side").display)
+                            await pilot.press("ctrl+b")
+                            self.assertTrue(app.query_one("#side").display)
 
                             # Encrypted voice note relay -> VoicePlayButton rendered on sender & decrypted by bob
                             import wave as _wave
