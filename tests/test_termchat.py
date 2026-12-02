@@ -539,6 +539,7 @@ class VoiceAndIconTests(unittest.TestCase):
         proof = crypto.make_dh_proof(cli_priv, srv_pub, "nonce123", "alice")
         self.assertTrue(server._verify_dh_proof(srv_priv, "nonce123", "alice", cli_pub, proof))
         self.assertFalse(server._verify_dh_proof(srv_priv, "nonce123", "bob", cli_pub, proof))
+        self.assertIn("/git ", ui_client.COMMANDS)
 
 
 if __name__ == "__main__":

@@ -75,11 +75,12 @@ MAX_FILE_BYTES = 2 * 1024 * 1024                    # 2 MB limit
 MAX_TEXT_BYTES = 12000                              # per message (keeps encrypted size under the server limit)
 MAX_WS = 6 * 1024 * 1024
 NO_TLS = os.environ.get("TERMCHAT_NO_TLS") == "1"
-COMMANDS = ["/send ", "/code ", "/paste", "/react ", "/search ", "/find ", "/theme ", "/invite", "/receipts ", "/who", "/fp",
+COMMANDS = ["/send ", "/code ", "/paste", "/git ", "/react ", "/search ", "/find ", "/theme ", "/invite", "/receipts ", "/who", "/fp",
             "/clear", "/help", "/quit"]
 COMMAND_DOCS = [
     ("/search", "search message history (Ctrl+K)"),
     ("/theme", "open theme picker (Ctrl+T)"),
+    ("/git", "share git status / diff / log"),
     ("/paste", "multi-line code snippet"),
     ("/code", "share a code file"),
     ("/send", "send file or folder (Ctrl+F)"),
@@ -417,6 +418,9 @@ class MessageBox(Vertical):
                                 self.msg_peer, tooltip="React / undo reaction")
                 yield MsgButton(ICONS["reply"], "reply", self.msg_mid, self.msg_author, self.msg_snippet,
                                 self.msg_peer, tooltip="Reply to message")
+                if "has-code" in self.classes:
+                    yield MsgButton("📋", "copy", self.msg_mid, self.msg_author, self.msg_snippet,
+                                    self.msg_peer, tooltip="Copy code to clipboard")
                 if self.mine:
                     yield MsgButton(ICONS["edit"], "edit", self.msg_mid, self.msg_author, self.msg_snippet,
                                     self.msg_peer, tooltip="Edit message")
@@ -1387,18 +1391,18 @@ Screen { background: $tc-bg; layers: base overlay; }
 .row.center { align-horizontal: center; }
 
 .b { width: auto; max-width: 76%; height: auto; padding: 0 2; color: $tc-text; }
-.b.has-code { width: 76%; }
-.b.theirs { background: $tc-panel; border-left: thick $tc-blue; }
-.b.mine { background: $tc-accent 14%; border-right: thick $tc-accent; }
-.b.private.theirs { background: $tc-violet 16%; border-left: thick $tc-violet; }
-.b.private.mine { background: $tc-violet 20%; border-right: thick $tc-violet; }
-.b.mention { background: $tc-amber 16%; border-left: thick $tc-amber; }
-.b.locked { background: $tc-red 15%; border-left: thick $tc-red; }
-.b.file { background: $tc-green 12%; border-left: thick $tc-green; }
-.b.err { background: $tc-red 15%; border-left: thick $tc-red; }
-.b.info { background: $tc-panel; border-left: thick $tc-amber; }
-.b.highlight { background: $tc-amber 30%; border-left: thick $tc-amber; border-right: thick $tc-amber; }
-.b.welcome { width: 68; max-width: 94%; background: $tc-panel; border: round $tc-edge; padding: 1 3; }
+.b.has-code { width: 78%; }
+.b.theirs { background: $tc-panel; border: round $tc-edge; }
+.b.mine { background: $tc-accent 11%; border: round $tc-accent; }
+.b.private.theirs { background: $tc-violet 12%; border: round $tc-violet; }
+.b.private.mine { background: $tc-violet 18%; border: round $tc-violet; }
+.b.mention { background: $tc-amber 14%; border: round $tc-amber; }
+.b.locked { background: $tc-red 12%; border: round $tc-red; }
+.b.file { background: $tc-green 10%; border: round $tc-green; }
+.b.err { background: $tc-red 12%; border: round $tc-red; }
+.b.info { background: $tc-panel; border: round $tc-amber; }
+.b.highlight { background: $tc-amber 28%; border: round $tc-amber; }
+.b.welcome { width: 74; max-width: 94%; background: $tc-panel; border: round $tc-accent; padding: 1 3; }
 .sys { width: 1fr; height: auto; color: $tc-faint; text-align: center; margin-bottom: 1; }
 .divider { width: 1fr; height: auto; color: $tc-amber; text-style: bold; text-align: center; margin-bottom: 1; }
 
@@ -1829,7 +1833,8 @@ class ChatApp(App):
         s = Text()
         self._section_head(s, "SHORTCUTS")
         for k, v in [("hello", "everyone"), ("@name", "private msg"), (f"{ICONS['attach']} / ^F", "files & folders"),
-                     (ICONS["code"], "paste code"), (f"{ICONS['react']} / {ICONS['reply']}", "react / reply"),
+                     (ICONS["code"], "paste code"), ("/git", "share git status"),
+                     (f"{ICONS['react']} / {ICONS['reply']}", "react / reply"),
                      ("^K /search", "find msgs"), ("^T /theme", "colors"), ("^B", "toggle sidebar"),
                      ("/invite", "invite link"), ("Tab", "autocomplete"), ("F1", "about")]:
             pad = " " * max(1, 10 - cell_len(k))
@@ -2334,13 +2339,15 @@ class ChatApp(App):
             t = Text()
             t.append(logo_text())
             t.append(f"\nWelcome, {self.username}\n", style=f"bold {T['accent']}")
-            t.append("100% private end-to-end encryption · chat across any network, anywhere.\n\n", style=T["muted"])
+            t.append("End-to-End Encrypted Developer Terminal Workspace\n", style=f"bold {T['text']}")
+            t.append("ChaCha20-Poly1305 · X25519 · SQLite Search · Voice · Code & Git\n\n", style=T["green"])
             for a, b in [("hello team", "message everyone"), ("@name hi", "private message (or click a name)"),
-                         (f"{ICONS['react']} / {ICONS['reply']}", "react or reply in each message header"),
+                         ("/git [diff|log]", "share live git status, diff, or commits"),
+                         (f"{ICONS['react']} / {ICONS['reply']} / 📋", "react, reply, or copy code in 1 click"),
                          (f"{ICONS['attach']} or Ctrl+F", "send file or folder"),
                          (f"{ICONS['mic']} or Ctrl+R", "record & send voice message"),
-                         (f"{ICONS['emoji']}", "pick & send any emoji or icon")]:
-                pad = " " * max(1, 19 - cell_len(a))
+                         (f"{ICONS['emoji']} / Ctrl+K", "WhatsApp emoji picker / search history")]:
+                pad = " " * max(1, 20 - cell_len(a))
                 t.append(f"  {a}{pad}", style=T["accent"])
                 t.append(b + "\n", style=T["muted"])
             t.rstrip()
@@ -3121,6 +3128,19 @@ class ChatApp(App):
                 self.push_screen(ReactScreen(btn.msg_author, btn.msg_snippet, active), on_pick)
             elif btn.action_kind == "reply":
                 self.start_reply(btn.msg_mid, btn.msg_author, btn.msg_snippet, btn.msg_peer)
+            elif btn.action_kind == "copy":
+                entry = self.bubbles.get(btn.msg_mid)
+                if entry:
+                    _, s = entry
+                    raw_text, tag = self.read_private(s["d"]) if s["k"] == "private" else self.read_group(s["d"])
+                    if tag != "(locked)":
+                        _, clean_body = decode_reply(raw_text)
+                        m = FENCE.search(clean_body)
+                        clip_txt = m.group(2).strip() if m else clean_body
+                        self.copy_to_clipboard(clip_txt)
+                        self.notify("Copied code to clipboard", title="Copied", timeout=2)
+                if not self.splash_open:
+                    self.w_input.focus()
             elif btn.action_kind == "edit":
                 entry = self.bubbles.get(btn.msg_mid)
                 if not entry:
@@ -3265,6 +3285,32 @@ class ChatApp(App):
             self.action_clear()
         elif cmd in ("/search", "/find"):
             self.action_search_chat(arg)
+        elif cmd == "/git":
+            import shutil, subprocess
+            git_bin = shutil.which("git")
+            if not git_bin:
+                self.add_error("git is not installed")
+                return
+            sub = arg.lower().strip()
+            git_cmd = [git_bin, "status", "-sb"]
+            title = "git status"
+            if sub == "diff":
+                git_cmd = [git_bin, "diff", "--stat"]
+                title = "git diff --stat"
+            elif sub == "log":
+                git_cmd = [git_bin, "log", "-n", "5", "--oneline"]
+                title = "git log"
+            try:
+                out = subprocess.check_output(git_cmd, timeout=2.5, stderr=subprocess.STDOUT, text=True).strip()
+            except Exception as e:
+                self.add_error(f"git failed: {e}")
+                return
+            if not out:
+                out = "(clean working tree)"
+            if self.joined:
+                await self.send_snippet(title, "bash", out)
+            else:
+                self.add_info(title.upper(), [[(line, "text")] for line in out.splitlines()[:12]])
         elif cmd == "/theme":
             if arg.lower() in THEMES:
                 self.run_worker(self.apply_theme(arg.lower()), group="theme", exclusive=True)
