@@ -222,7 +222,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                             my_box = [b for b in app.query(ui_client.MessageBox) if b.msg_author == "alice"][-1]
                             my_btns = {b.action_kind: b for b in my_box.query(ui_client.MsgButton)}
                             self.assertEqual(set(my_btns), {"react", "reply", "pin", "edit", "delete"})
-
+                            await pilot.pause(0.1)
                             await pilot.click(my_btns["edit"])
                             await pilot.pause(0.1)
                             self.assertIsInstance(app.screen, ui_client.EditScreen)
@@ -548,6 +548,18 @@ class VoiceAndIconTests(unittest.TestCase):
         self.assertTrue(len(diff_parts) == 1)
         self.assertIn("+new", diff_parts[0].plain)
         self.assertIn("-old", diff_parts[0].plain)
+
+    def test_student_and_dev_features_helpers(self):
+        sec = ui_client.encode_secret("api-key-123", 45)
+        self.assertEqual(ui_client.decode_secret(sec), (45, "api-key-123"))
+        self.assertIsNone(ui_client.decode_secret("plain message"))
+        for cmd in ("/secret ", "/bug ", "/pr ", "/standup ", "/note ", "/clip", "/export", "/watch "):
+            self.assertIn(cmd, ui_client.COMMANDS)
+        repo_file = Path(__file__).resolve().parent.parent / "ui_client.py"
+        ref = ui_client.extract_file_line(f"Check {repo_file}:12 for details")
+        self.assertIsNotNone(ref)
+        self.assertEqual(ref[0], repo_file)
+        self.assertEqual(ref[1], 12)
 
 
 if __name__ == "__main__":

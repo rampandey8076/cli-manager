@@ -76,12 +76,21 @@ MAX_FILE_BYTES = 2 * 1024 * 1024                    # 2 MB limit
 MAX_TEXT_BYTES = 12000                              # per message (keeps encrypted size under the server limit)
 MAX_WS = 6 * 1024 * 1024
 NO_TLS = os.environ.get("TERMCHAT_NO_TLS") == "1"
-COMMANDS = ["/send ", "/code ", "/paste", "/git ", "/run ", "/ai ", "/room ", "/pin", "/react ", "/search ", "/find ", "/theme ", "/invite", "/receipts ", "/who", "/fp",
+COMMANDS = ["/send ", "/code ", "/paste", "/git ", "/run ", "/watch ", "/ai ", "/secret ", "/bug ", "/pr ", "/standup ", "/note ",
+            "/clip", "/export", "/room ", "/pin", "/react ", "/search ", "/find ", "/theme ", "/invite", "/receipts ", "/who", "/fp",
             "/clear", "/help", "/quit"]
 COMMAND_DOCS = [
     ("/search", "search message history (Ctrl+K)"),
     ("/theme", "open theme picker (Ctrl+T)"),
     ("/room", "switch channel (#general, #bugs, #deploy)"),
+    ("/secret", "masked auto-deleting secret/password"),
+    ("/bug", "bug report with OS/Python/git info"),
+    ("/standup", "daily/project standup update"),
+    ("/pr", "share PR or assignment review card"),
+    ("/note", "share structured study/project note"),
+    ("/clip", "paste & highlight code from clipboard"),
+    ("/export", "save channel chat as Markdown (.md)"),
+    ("/watch", "run tests/build in background & report"),
     ("/git", "share git status / diff / log"),
     ("/run", "run shell command & share output"),
     ("/ai", "ask AI about latest code/error"),
@@ -303,6 +312,73 @@ def hhmm(d):
     return time.strftime("%H:%M", time.localtime(d.get("ts") or time.time()))
 
 
+SECRET_PREFIX = "\x1fSECRET:"
+FILE_LINE_RE = re.compile(
+    r'(?:File\s+"([^"]+)",\s+line\s+(\d+)|([\w./\\-]+\.(?:py|js|ts|tsx|jsx|go|rs|java|c|cpp|h|rb|php|sh|json|yaml|yml|md)):(\d+))'
+)
+
+
+def encode_secret(text: str, ttl: int = 60) -> str:
+    return f"{SECRET_PREFIX}{max(5, int(ttl))}:{text}"
+
+
+def decode_secret(text: str) -> tuple[int, str] | None:
+    if not text.startswith(SECRET_PREFIX):
+        return None
+    rest = text[len(SECRET_PREFIX):]
+    if ":" not in rest:
+        return None
+    ttl_s, secret = rest.split(":", 1)
+    try:
+        return int(ttl_s), secret
+    except ValueError:
+        return None
+
+
+def extract_file_line(text: str) -> tuple[Path, int] | None:
+    for m in FILE_LINE_RE.finditer(text):
+        raw_p = m.group(1) or m.group(3)
+        raw_ln = m.group(2) or m.group(4)
+        if not raw_p or not raw_ln:
+            continue
+        p = Path(raw_p)
+        if not p.is_file():
+            cand = Path.cwd() / raw_p
+            if cand.is_file():
+                p = cand
+            else:
+                continue
+        return p, int(raw_ln)
+    return None
+
+
+def read_clipboard_text() -> str:
+    import platform
+    import shutil
+    import subprocess
+    sys_name = platform.system()
+    cmds = []
+    if sys_name == "Linux":
+        if shutil.which("wl-paste"):
+            cmds.append(["wl-paste", "-n"])
+        if shutil.which("xclip"):
+            cmds.append(["xclip", "-o", "-selection", "clipboard"])
+        if shutil.which("xsel"):
+            cmds.append(["xsel", "--clipboard", "--output"])
+    elif sys_name == "Darwin" and shutil.which("pbpaste"):
+        cmds.append(["pbpaste"])
+    elif sys_name == "Windows":
+        cmds.append(["powershell", "-NoProfile", "-Command", "Get-Clipboard"])
+    for cmd in cmds:
+        try:
+            out = subprocess.check_output(cmd, timeout=2.0, stderr=subprocess.DEVNULL, text=True)
+            if out:
+                return out
+        except Exception:
+            pass
+    return ""
+
+
 def body_parts(text, me=None):
     """Message text -> list of renderables. Fenced ``` blocks become syntax-highlighted code."""
     def plain(s):
@@ -430,7 +506,8 @@ class MessageBox(Vertical):
     def __init__(self, head_renderable, body_renderable, classes: str, mid: int | None = None,
                  author: str = "", snippet: str = "", peer: str | None = None,
                  can_act: bool = False, mine: bool = False, deleted: bool = False,
-                 react_pills: list[tuple[str, int, bool]] | None = None):
+                 react_pills: list[tuple[str, int, bool]] | None = None,
+                 file_ref: tuple[Path, int] | None = None, is_secret: bool = False):
         super().__init__(classes=classes)
         self.head_renderable = head_renderable
         self.body_renderable = body_renderable
@@ -442,6 +519,8 @@ class MessageBox(Vertical):
         self.deleted = deleted
         self.can_act = can_act and (mid is not None) and (not deleted)
         self.react_pills = react_pills or []
+        self.file_ref = file_ref
+        self.is_secret = is_secret
 
     def compose(self) -> ComposeResult:
         with Horizontal(classes="msg-head"):
@@ -451,6 +530,12 @@ class MessageBox(Vertical):
                                 self.msg_peer, tooltip="React / undo reaction")
                 yield MsgButton(ICONS["reply"], "reply", self.msg_mid, self.msg_author, self.msg_snippet,
                                 self.msg_peer, tooltip="Reply to message")
+                if self.is_secret:
+                    yield MsgButton("👁", "reveal", self.msg_mid, self.msg_author, self.msg_snippet,
+                                    self.msg_peer, tooltip="Reveal / mask secret")
+                if self.file_ref is not None:
+                    yield MsgButton(f"📂 L{self.file_ref[1]}", "open_file", self.msg_mid, self.msg_author,
+                                    self.msg_snippet, self.msg_peer, tooltip=f"Preview {self.file_ref[0].name}:{self.file_ref[1]}")
                 if "has-code" in self.classes:
                     yield MsgButton("📋", "copy", self.msg_mid, self.msg_author, self.msg_snippet,
                                     self.msg_peer, tooltip="Copy code to clipboard")
@@ -658,6 +743,68 @@ class ConfirmDeleteScreen(ModalScreen):
 
     def action_confirm(self):
         self.dismiss(True)
+
+    def action_cancel(self):
+        self.dismiss(False)
+
+
+class FilePreviewScreen(ModalScreen):
+    """Preview a referenced file:line snippet and optionally open in VS Code."""
+
+    BINDINGS = [Binding("escape", "cancel", "Close")]
+    CSS = """
+    FilePreviewScreen { align: center middle; background: black 70%; }
+    #fprev-card { width: 88; max-width: 96%; height: 26; max-height: 90%; background: $tc-panel;
+                  border: round $tc-accent; padding: 1 2; }
+    #fprev-title { height: 1; margin-bottom: 1; }
+    #fprev-body { height: 1fr; background: $tc-bg; border: round $tc-edge; padding: 0 1;
+                  scrollbar-background: $tc-bg; scrollbar-color: $tc-edge;
+                  scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
+    #fprev-foot { height: auto; margin-top: 1; align-horizontal: right; }
+    .fprev-btn { min-width: 12; width: auto; height: 1; padding: 0 2; margin-left: 1; border: none; }
+    #fprev-code { background: $tc-accent; color: $tc-bg; text-style: bold; }
+    #fprev-close { background: $tc-bg; color: $tc-muted; }
+    """
+
+    def __init__(self, path: Path, line_no: int):
+        super().__init__()
+        self.file_path = path
+        self.line_no = line_no
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="fprev-card"):
+            yield Static(Text.assemble((f"📂 {self.file_path.name}:{self.line_no}", f"bold {T['accent']}"),
+                                       (f"   ({self.file_path})", T["faint"])), id="fprev-title")
+            with VerticalScroll(id="fprev-body"):
+                try:
+                    lines = self.file_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                except OSError as e:
+                    yield Static(Text(f"Could not read file: {e}", style=T["red"]))
+                else:
+                    start = max(1, self.line_no - 8)
+                    end = min(len(lines), self.line_no + 10)
+                    snippet = "\n".join(lines[start - 1:end])
+                    lang = LANGS.get(self.file_path.suffix.lower(), "text")
+                    yield Static(Syntax(snippet, lang, theme=T["syntax"], line_numbers=True,
+                                        start_line=start, highlight_lines={self.line_no},
+                                        word_wrap=True, background_color=T["code"]))
+            with Horizontal(id="fprev-foot"):
+                yield Button("Open in VS Code", id="fprev-code", compact=True, classes="fprev-btn")
+                yield Button("Close", id="fprev-close", compact=True, classes="fprev-btn")
+
+    def on_button_pressed(self, event: Button.Pressed):
+        if event.button.id == "fprev-code":
+            import shutil
+            import subprocess
+            code_bin = shutil.which("code")
+            if code_bin:
+                subprocess.Popen([code_bin, "-g", f"{self.file_path}:{self.line_no}"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.dismiss(True)
+            else:
+                self.dismiss("no_vscode")
+        else:
+            self.dismiss(False)
 
     def action_cancel(self):
         self.dismiss(False)
@@ -1624,6 +1771,8 @@ class ChatApp(App):
         self.current_room = "general"
         self.rooms = ["general", "bugs", "deploy", "random"]
         self.pinned_mids: list[int] = []
+        self.revealed_secrets: set[int] = set()
+        self._secret_timers: set[int] = set()
         self.input_history: list[str] = []
         self._hist_idx: int | None = None
         self._hist_draft: str = ""
@@ -2319,8 +2468,21 @@ class ChatApp(App):
             reply_hdr, clean_text = decode_reply(text)
             if reply_hdr:
                 parts.append(self.render_reply_quote(reply_hdr, is_private=False))
-            parts += body_parts(clean_text, None if mine else self.username)
-            snippet = make_snippet(clean_text)
+            sec = decode_secret(clean_text)
+            if sec is not None:
+                ttl, secret_val = sec
+                mid = d.get("mid")
+                if mid in self.revealed_secrets:
+                    parts.append(Text(f"🔓 SECRET: {secret_val}", style=f"bold {T['amber']}"))
+                else:
+                    parts.append(Text(f"🔒 SECRET (auto-deletes in {ttl}s)  ·  click 👁 to reveal", style=f"bold {T['amber']}"))
+                snippet = "[secret]"
+                if mine and mid is not None and mid not in self._secret_timers:
+                    self._secret_timers.add(mid)
+                    self.set_timer(ttl, lambda m=mid: self._auto_delete_secret(m, None))
+            else:
+                parts += body_parts(clean_text, None if mine else self.username)
+                snippet = make_snippet(clean_text)
             cls = "mine" if mine else "theirs"
             if FENCE.search(clean_text):
                 cls += " has-code"
@@ -2359,8 +2521,21 @@ class ChatApp(App):
             reply_hdr, clean_text = decode_reply(text)
             if reply_hdr:
                 parts.append(self.render_reply_quote(reply_hdr, is_private=True))
-            parts += body_parts(clean_text)
-            snippet = make_snippet(clean_text)
+            sec = decode_secret(clean_text)
+            if sec is not None:
+                ttl, secret_val = sec
+                mid = d.get("mid")
+                if mid in self.revealed_secrets:
+                    parts.append(Text(f"🔓 SECRET: {secret_val}", style=f"bold {T['amber']}"))
+                else:
+                    parts.append(Text(f"🔒 SECRET (auto-deletes in {ttl}s)  ·  click 👁 to reveal", style=f"bold {T['amber']}"))
+                snippet = "[secret]"
+                if mine and mid is not None and mid not in self._secret_timers:
+                    self._secret_timers.add(mid)
+                    self.set_timer(ttl, lambda m=mid, p=d["to"]: self._auto_delete_secret(m, p))
+            else:
+                parts += body_parts(clean_text)
+                snippet = make_snippet(clean_text)
             cls = f"private {'mine' if mine else 'theirs'}"
             if FENCE.search(clean_text):
                 cls += " has-code"
@@ -2388,10 +2563,14 @@ class ChatApp(App):
                 return
             head, body, cls, mine, can_act, snippet = self.build_chat(d)
             mid = d.get("mid")
+            raw_txt, rtag = self.read_group(d)
+            _, cbody = decode_reply(raw_txt) if rtag != "(locked)" else (None, "")
             bub = MessageBox(head, body, classes=f"b {cls}", mid=mid, author=d["name"],
                              snippet=snippet, peer=None, can_act=can_act,
                              mine=mine, deleted=bool(d.get("deleted")),
-                             react_pills=self._react_pills(mid))
+                             react_pills=self._react_pills(mid),
+                             file_ref=extract_file_line(cbody) if cbody else None,
+                             is_secret=decode_secret(cbody) is not None if cbody else False)
             self.mount_row(bub, "right" if mine else "left")
             if mid is not None:
                 self.bubbles[mid] = (bub, s)
@@ -3265,6 +3444,19 @@ class ChatApp(App):
                 self.push_screen(ReactScreen(btn.msg_author, btn.msg_snippet, active), on_pick)
             elif btn.action_kind == "reply":
                 self.start_reply(btn.msg_mid, btn.msg_author, btn.msg_snippet, btn.msg_peer)
+            elif btn.action_kind == "reveal":
+                if btn.msg_mid in self.revealed_secrets:
+                    self.revealed_secrets.discard(btn.msg_mid)
+                else:
+                    self.revealed_secrets.add(btn.msg_mid)
+                self.refresh_bubble(btn.msg_mid)
+            elif btn.action_kind == "open_file":
+                entry = self.bubbles.get(btn.msg_mid)
+                if entry:
+                    bub, _ = entry
+                    if getattr(bub, "file_ref", None):
+                        p, ln = bub.file_ref
+                        self.push_screen(FilePreviewScreen(p, ln))
             elif btn.action_kind == "copy":
                 entry = self.bubbles.get(btn.msg_mid)
                 if entry:
@@ -3432,6 +3624,98 @@ class ChatApp(App):
             self.action_about()
         elif cmd == "/clear":
             self.action_clear()
+        elif cmd == "/secret":
+            if not arg:
+                self.add_error("Usage: /secret <text>  or  /secret 30 <text>  (auto-deletes after timer)")
+                return
+            parts_s = arg.split(maxsplit=1)
+            if len(parts_s) == 2 and parts_s[0].isdigit():
+                ttl = max(5, min(300, int(parts_s[0])))
+                sec_body = parts_s[1]
+            else:
+                ttl = 60
+                sec_body = arg
+            if self.joined:
+                await self.send_group(encode_secret(sec_body, ttl))
+            else:
+                self.add_error("Not connected yet")
+        elif cmd == "/bug":
+            import platform
+            import shutil
+            import subprocess
+            branch = ""
+            git_bin = shutil.which("git")
+            if git_bin:
+                try:
+                    branch = subprocess.check_output([git_bin, "rev-parse", "--abbrev-ref", "HEAD"],
+                                                     timeout=1.5, stderr=subprocess.DEVNULL, text=True).strip()
+                except Exception:
+                    pass
+            env_info = f"OS: {platform.system()} {platform.release()} | Python: {platform.python_version()}"
+            if branch:
+                env_info += f" | Branch: {branch}"
+            msg = f"🐞 **BUG REPORT**\n{arg or '(describe issue)'}\n```text\n{env_info}\n```"
+            if self.joined:
+                await self.send_group(msg)
+            else:
+                self.add_info("BUG REPORT", [[(msg, "text")]])
+        elif cmd == "/standup":
+            body = arg or "Yesterday: ...\nToday: ...\nBlockers: None"
+            msg = f"📋 **STANDUP / PROJECT UPDATE**\n{body}"
+            if self.joined:
+                await self.send_group(msg)
+            else:
+                self.add_info("STANDUP", [[(msg, "text")]])
+        elif cmd == "/pr":
+            if not arg:
+                self.add_error("Usage: /pr <title or URL>")
+                return
+            msg = f"🔀 **PR / ASSIGNMENT REVIEW**\n{arg}"
+            if self.joined:
+                await self.send_group(msg)
+            else:
+                self.add_info("PR REVIEW", [[(msg, "text")]])
+        elif cmd == "/note":
+            if not arg:
+                self.add_error("Usage: /note <study or project note>")
+                return
+            msg = f"📝 **NOTE**\n{arg}"
+            if self.joined:
+                await self.send_group(msg)
+            else:
+                self.add_info("NOTE", [[(msg, "text")]])
+        elif cmd == "/clip":
+            clip = await asyncio.to_thread(read_clipboard_text)
+            if not clip.strip():
+                self.add_error("Clipboard is empty (or no clipboard tool found)")
+                return
+            lang = arg.lower().strip() or "text"
+            if self.joined:
+                await self.send_snippet("clipboard", lang, clip)
+            else:
+                self.add_info("CLIPBOARD", [[(clip[:400], "text")]])
+        elif cmd == "/export":
+            RECEIVE_DIR.mkdir(parents=True, exist_ok=True)
+            out_p = RECEIVE_DIR / f"termchat_{self.current_room}_{time.strftime('%Y%m%d_%H%M%S')}.md"
+            lines = [f"# TermChat Export — #{self.current_room}\n"]
+            for s in self.items:
+                k = s.get("k")
+                if k == "chat" and (s["d"].get("room") or "general") == self.current_room:
+                    txt, tag = self.read_group(s["d"])
+                    if tag != "(locked)" and not s["d"].get("deleted") and decode_secret(txt) is None:
+                        lines.append(f"- **{s['d'].get('name')}** ({hhmm(s['d'])}): {txt}")
+                elif k == "private":
+                    txt, tag = self.read_private(s["d"])
+                    if tag != "(locked)" and not s["d"].get("deleted") and decode_secret(txt) is None:
+                        lines.append(f"- **[DM] {s['d'].get('frm')} → {s['d'].get('to')}** ({hhmm(s['d'])}): {txt}")
+            out_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self.add_info("EXPORTED MARKDOWN", [[("Saved in: ", "faint"), (str(out_p), "green")]])
+        elif cmd == "/watch":
+            if not arg:
+                self.add_error("Usage: /watch <command>   (e.g. /watch pytest)")
+                return
+            self.add_system(f"Watching: `{arg}` (running in background...)")
+            self.run_worker(self._watch_command(arg), group="watch")
         elif cmd == "/room":
             if arg:
                 await self.switch_room(arg)
@@ -3715,6 +3999,32 @@ class ChatApp(App):
             return self._get_db().search_messages(query)
         except Exception:
             return []
+
+    def _auto_delete_secret(self, mid: int, peer: str | None):
+        if self.joined:
+            payload = {"type": "delete", "mid": mid}
+            if peer:
+                payload["to"] = peer
+            self.run_worker(self.send_json(payload), group="net")
+
+    async def _watch_command(self, cmd_str: str):
+        import subprocess
+        t0 = time.time()
+        try:
+            res = await asyncio.to_thread(
+                subprocess.run, cmd_str, shell=True, capture_output=True, text=True, timeout=60.0
+            )
+            dur = round(time.time() - t0, 1)
+            out = ((res.stdout or "") + (res.stderr or "")).strip()
+            tail = "\n".join(out.splitlines()[-15:]) if out else f"(exit {res.returncode})"
+            badge = "✔ PASSED" if res.returncode == 0 else f"✖ FAILED (exit {res.returncode})"
+            msg = f"{badge} `{cmd_str}` in {dur}s\n```bash\n{tail}\n```"
+        except Exception as e:
+            msg = f"✖ WATCH ERROR `{cmd_str}`: {e}"
+        if self.joined:
+            await self.send_group(msg)
+        else:
+            self.add_info("WATCH RESULT", [[(msg, "text")]])
 
     async def _run_ai_query(self, prompt: str, context: str, share: bool = False):
         full_prompt = f"{prompt}\n\nLatest chat context:\n{context}" if context else prompt
