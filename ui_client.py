@@ -1481,7 +1481,7 @@ Screen { background: $tc-bg; layers: base overlay; }
 #btn-chan-search { min-width: 14; width: auto; height: 1; padding: 0 1; background: transparent;
                    color: $tc-accent; border: none; }
 #btn-chan-search:hover { background: $tc-accent 18%; text-style: bold; }
-#pin-bar { display: none; height: 1; background: $tc-amber 12%; border-left: thick $tc-amber;
+#pin-bar { display: none; height: 2; background: $tc-amber 12%; border-left: thick $tc-amber;
            border-bottom: solid $tc-edge; padding: 0 2; align-vertical: middle; }
 #pin-bar.show { display: block; }
 #pin-text { width: 1fr; height: 1; color: $tc-amber; }
@@ -2682,6 +2682,8 @@ class ChatApp(App):
             self.mount_row(bub, "right" if mine else "left")
             if mid is not None:
                 self.bubbles[mid] = (bub, s)
+                if mid in self.pinned_mids:
+                    self.render_pin_bar()
             return
         if k == "private":
             d = s["d"]

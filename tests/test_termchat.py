@@ -293,10 +293,22 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                             await pilot.pause(0.1)
                             self.assertNotIsInstance(app.screen, ui_client.SearchScreen)
 
+                            # Pin latest group message -> #pin-bar is visible with non-zero content height
+                            await app.submit_text("/pin")
+                            for _ in range(20):
+                                if app.pinned_mids and app.query_one("#pin-bar").has_class("show"):
+                                    break
+                                await pilot.pause(0.05)
+                            pin_bar = app.query_one("#pin-bar")
+                            self.assertTrue(pin_bar.has_class("show"))
+                            self.assertGreaterEqual(pin_bar.size.height, 1)
+                            self.assertGreaterEqual(pin_bar.outer_size.height, 2)
+                            self.assertGreaterEqual(app.query_one("#pin-text").size.height, 1)
+
                             # Input history (Up/Down) and sidebar toggle (Ctrl+B)
                             app.w_input.focus()
                             await pilot.press("up")
-                            self.assertEqual(app.w_input.value, "/search hello")
+                            self.assertEqual(app.w_input.value, "/pin")
                             await pilot.press("down")
                             self.assertEqual(app.w_input.value, "")
                             await pilot.press("ctrl+b")
