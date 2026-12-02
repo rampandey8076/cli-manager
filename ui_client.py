@@ -665,6 +665,7 @@ class VoicePlayButton(Button):
         self.play_proc = None
         self.play_tmp = None
         self.play_started_at = 0.0
+        self.seek_bar = None
         super().__init__(**kwargs)
 
     def current_pos(self) -> float:
@@ -680,11 +681,82 @@ class VoicePlayButton(Button):
             self.label = f"{ICONS['play']} Resume {fmt_duration(self.offset_sec)} / {self.dur_str}"
         else:
             self.label = f"{ICONS['play']} Play {self.dur_str}"
+        if self.seek_bar is not None:
+            self.seek_bar.refresh_bar()
+
+
+class VoiceSeekBar(Static):
+    """Clickable and draggable seek scrubber bar for voice messages."""
+
+    BAR_WIDTH = 28
+
+    def __init__(self, play_btn: VoicePlayButton, **kwargs):
+        self.play_btn = play_btn
+        self._dragging = False
+        self._was_playing = False
+        play_btn.seek_bar = self
+        super().__init__(self._build_bar(), **kwargs)
+
+    def _build_bar(self) -> Text:
+        total = self.play_btn.total_sec
+        pos = self.play_btn.current_pos()
+        frac = max(0.0, min(1.0, pos / total)) if total > 0 else 0.0
+        idx = min(self.BAR_WIDTH - 1, max(0, int(round(frac * (self.BAR_WIDTH - 1)))))
+        t = Text()
+        t.append("━" * idx, style=f"bold {T['green']}")
+        t.append("●", style=f"bold {T['accent']}")
+        t.append("─" * (self.BAR_WIDTH - 1 - idx), style=T["faint"])
+        return t
+
+    def refresh_bar(self):
+        if self.is_mounted:
+            self.update(self._build_bar())
+
+    def _offset_for_x(self, x: int) -> float:
+        if self.play_btn.total_sec <= 0:
+            return 0.0
+        frac = max(0.0, min(1.0, x / float(max(1, self.BAR_WIDTH - 1))))
+        return min(max(0.0, self.play_btn.total_sec - 0.1), frac * self.play_btn.total_sec)
+
+    def on_mouse_down(self, event):
+        event.stop()
+        self._dragging = True
+        self._was_playing = self.play_btn.playing
+        if self._was_playing:
+            self.app._pause_voice_btn(self.play_btn, reset=False)
+        self.play_btn.offset_sec = self._offset_for_x(event.x)
+        self.play_btn.refresh_label()
+        self.capture_mouse()
+
+    def on_mouse_move(self, event):
+        if not self._dragging:
+            return
+        event.stop()
+        self.play_btn.offset_sec = self._offset_for_x(event.x)
+        self.play_btn.refresh_label()
+
+    def on_mouse_up(self, event):
+        if not self._dragging:
+            return
+        event.stop()
+        self._dragging = False
+        self.release_mouse()
+        self.play_btn.offset_sec = self._offset_for_x(event.x)
+        self.play_btn.refresh_label()
+        if self._was_playing:
+            self.app.run_worker(self.app.toggle_voice_note(self.play_btn), group="audio")
 
 
 class VoiceRewindButton(Button):
     def __init__(self, play_btn: VoicePlayButton, **kwargs):
         self.play_btn = play_btn
+        super().__init__(**kwargs)
+
+
+class VoiceSkipButton(Button):
+    def __init__(self, play_btn: VoicePlayButton, delta_sec: float, **kwargs):
+        self.play_btn = play_btn
+        self.delta_sec = delta_sec
         super().__init__(**kwargs)
 
 
@@ -1046,13 +1118,14 @@ Screen { background: $tc-bg; layers: base overlay; }
 .comp-mic.recording { border: round $tc-red; color: $tc-red; background: $tc-red 15%; }
 .comp-send { margin-right: 0; margin-left: 1; color: $tc-green; }
 .comp-send:hover { border: round $tc-green; color: $tc-green; background: $tc-green 15%; }
+.voice-seek { width: 28; height: 1; margin-top: 1; }
 .voice-controls { width: auto; height: 1; margin-top: 1; }
 .voice-play { min-width: 14; width: auto; height: 1; padding: 0 2;
               background: $tc-bg; color: $tc-green; border: none; text-style: bold; }
 .voice-play:hover { background: $tc-green 20%; color: $tc-green; }
-.voice-rewind { min-width: 5; width: auto; height: 1; padding: 0 1; margin-left: 1;
+.voice-rewind, .voice-skip { min-width: 4; width: auto; height: 1; padding: 0 1; margin-left: 1;
                 background: $tc-bg; color: $tc-muted; border: none; }
-.voice-rewind:hover { background: $tc-accent 20%; color: $tc-accent; }
+.voice-rewind:hover, .voice-skip:hover { background: $tc-accent 20%; color: $tc-accent; }
 #input { width: 1fr; background: $tc-bg; border: round $tc-edge; color: $tc-text; }
 #input:focus { border: round $tc-accent; }
 #input.mode-private { border: round $tc-violet; }
@@ -1800,9 +1873,15 @@ class ChatApp(App):
             btn = VoicePlayButton(p, s["dur"], float(s.get("dur_sec") or 0.0),
                                   label=f"{ICONS['play']} Play {s['dur']}",
                                   classes="voice-play", compact=True, flat=True)
+            seek = VoiceSeekBar(btn, classes="voice-seek")
+            back = VoiceSkipButton(btn, -10.0, label="-10s", classes="voice-skip",
+                                   compact=True, flat=True, tooltip="Jump back 10s")
+            fwd = VoiceSkipButton(btn, 10.0, label="+10s", classes="voice-skip",
+                                  compact=True, flat=True, tooltip="Jump forward 10s")
             rew = VoiceRewindButton(btn, label="↺", classes="voice-rewind",
                                     compact=True, flat=True, tooltip="Rewind to start (0:00)")
-            self.mount_row(Vertical(Static(t), Horizontal(btn, rew, classes="voice-controls"), classes="b file"),
+            self.mount_row(Vertical(Static(t), seek, Horizontal(btn, back, fwd, rew, classes="voice-controls"),
+                                    classes="b file"),
                            s.get("side", "left"))
         elif k == "welcome":
             t = Text()
@@ -2445,6 +2524,18 @@ class ChatApp(App):
     def rewind_voice_note(self, rew: VoiceRewindButton):
         self._pause_voice_btn(rew.play_btn, reset=True)
 
+    def seek_voice_note(self, btn: VoicePlayButton, target_sec: float):
+        was_playing = btn.playing
+        if was_playing:
+            self._pause_voice_btn(btn, reset=False)
+        if btn.total_sec <= 0 and btn.audio_path.exists():
+            btn.total_sec = wav_duration(btn.audio_path)
+        limit = max(0.0, btn.total_sec - 0.1) if btn.total_sec > 0 else max(0.0, target_sec)
+        btn.offset_sec = max(0.0, min(limit, target_sec))
+        btn.refresh_label()
+        if was_playing:
+            self.run_worker(self.toggle_voice_note(btn), group="audio")
+
     async def send_code_file(self, p: Path, lang: str | None = None):
         if not p.is_file():
             self.add_error(f"File not found: {p}")
@@ -2564,6 +2655,9 @@ class ChatApp(App):
             return
         if isinstance(btn, VoiceRewindButton):
             self.rewind_voice_note(btn)
+            return
+        if isinstance(btn, VoiceSkipButton):
+            self.seek_voice_note(btn.play_btn, btn.play_btn.current_pos() + btn.delta_sec)
             return
         if isinstance(btn, OfflineActionButton):
             if btn.op == "dm":

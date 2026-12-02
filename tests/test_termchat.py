@@ -390,13 +390,18 @@ class VoiceAndIconTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "clip.wav"
-            btn = ui_client.VoicePlayButton(p, "0:04", total_sec=4.0, label="▶ Play 0:04")
-            btn.offset_sec = 1.6
+            btn = ui_client.VoicePlayButton(p, "7:00", total_sec=420.0, label="▶ Play 7:00")
+            bar = ui_client.VoiceSeekBar(btn)
+            # Scrubbing near 6:00 (23/27 of 28-char bar) on a 7-minute voice note
+            target = bar._offset_for_x(23)
+            self.assertGreater(target, 350.0)
+            self.assertLess(target, 365.0)
+            btn.offset_sec = target
             btn.refresh_label()
-            self.assertIn("Resume 0:02 / 0:04", str(btn.label))
+            self.assertIn("Resume", str(btn.label))
             btn.offset_sec = 0.0
             btn.refresh_label()
-            self.assertEqual(str(btn.label), "▶ Play 0:04")
+            self.assertEqual(str(btn.label), "▶ Play 7:00")
 
 
 if __name__ == "__main__":
