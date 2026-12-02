@@ -395,8 +395,13 @@ class RoomButton(Button):
 
     def __init__(self, room: str, active: bool = False):
         cls = "room-btn active" if active else "room-btn"
-        super().__init__(f"# {room}", id=f"room-{room}", compact=True, flat=True, classes=cls)
+        lbl = f"> # {room}" if active else f"  # {room}"
+        super().__init__(lbl, id=f"room-{room}", compact=True, flat=True, classes=cls)
         self.room = room
+
+    def set_active(self, active: bool):
+        self.set_class(active, "active")
+        self.label = f"> # {self.room}" if active else f"  # {self.room}"
 
 
 class OfflineActionButton(Button):
@@ -1390,32 +1395,44 @@ CSS = """
 Screen { background: $tc-bg; layers: base overlay; }
 #root { layer: base; height: 100%; }
 
-#topbar { dock: top; height: 3; background: $tc-panel; border-bottom: solid $tc-edge; padding: 0 2; align-vertical: middle; }
+#topbar { dock: top; height: 3; background: $tc-bg; border-bottom: solid $tc-edge; padding: 0 2; align-vertical: middle; }
 #brand { width: 1fr; height: 1; overflow: hidden; }
 .pill { height: 1; width: auto; padding: 0 1; margin-left: 1; text-style: bold; }
-.pill.ok { background: $tc-green 18%; color: $tc-green; }
+.pill.ok { background: $tc-green 16%; color: $tc-green; }
 .pill.bad { background: $tc-red 20%; color: $tc-red; }
 .pill.warn { background: $tc-amber 18%; color: $tc-amber; }
-.pill.info { background: $tc-text 10%; color: $tc-muted; }
+.pill.info { background: $tc-panel; color: $tc-muted; }
 
 #body { height: 1fr; padding: 0; }
-#side { width: 34; background: $tc-panel; border-right: solid $tc-edge; padding: 1 2;
-        scrollbar-background: $tc-panel; scrollbar-color: $tc-edge;
-        scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
+#side { width: 30; background: $tc-panel; border-right: solid $tc-edge; padding: 1 1 0 1; }
+#side-scroll { height: 1fr; padding: 0 1;
+               scrollbar-background: $tc-panel; scrollbar-color: $tc-edge;
+               scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
 #channels-head { height: auto; margin-bottom: 0; }
 #channels { height: auto; margin-bottom: 1; }
 .room-btn { min-width: 0; width: 1fr; height: 1; padding: 0 1; margin-bottom: 0;
             background: transparent; color: $tc-muted; border: none; content-align: left middle; }
-.room-btn:hover { background: $tc-accent 18%; color: $tc-accent; }
-.room-btn.active { background: $tc-accent 22%; color: $tc-accent; text-style: bold; }
-#side-footer { height: auto; margin-top: 1; padding: 0 1; border: round $tc-edge; background: $tc-bg; text-align: center; }
-#pin-bar { display: none; height: 1; background: $tc-panel; border-bottom: solid $tc-edge;
-           padding: 0 2; align-vertical: middle; }
+.room-btn:hover { background: $tc-accent 15%; color: $tc-accent; }
+.room-btn.active { background: $tc-green 22%; color: $tc-green; text-style: bold; }
+#side-bottom { height: auto; padding: 1 1; border-top: solid $tc-edge; background: $tc-panel; }
+#side-btns { height: 1; margin-bottom: 1; }
+.side-act { min-width: 8; width: auto; height: 1; padding: 0 1; margin-right: 1;
+            background: $tc-bg; color: $tc-muted; border: none; }
+.side-act:hover { background: $tc-accent 22%; color: $tc-accent; text-style: bold; }
+#side-footer { height: auto; padding: 0; background: transparent; text-align: left; }
+#chan-bar { height: 2; background: $tc-bg; border-bottom: solid $tc-edge; padding: 0 2; align-vertical: middle; }
+#chan-info { width: 1fr; height: 1; overflow: hidden; }
+#btn-chan-search { min-width: 14; width: auto; height: 1; padding: 0 1; background: transparent;
+                   color: $tc-accent; border: none; }
+#btn-chan-search:hover { background: $tc-accent 18%; text-style: bold; }
+#pin-bar { display: none; height: 1; background: $tc-amber 12%; border-left: thick $tc-amber;
+           border-bottom: solid $tc-edge; padding: 0 2; align-vertical: middle; }
 #pin-bar.show { display: block; }
 #pin-text { width: 1fr; height: 1; color: $tc-amber; }
-#btn-pin-jump, #btn-pin-close { min-width: 5; width: auto; height: 1; padding: 0 1; margin-left: 1;
-                                background: transparent; color: $tc-accent; border: none; }
-#btn-pin-close { color: $tc-muted; }
+#btn-pin-jump, #btn-pin-close { min-width: 6; width: auto; height: 1; padding: 0 1; margin-left: 1;
+                                background: transparent; color: $tc-amber; border: none; text-style: bold; }
+#btn-pin-jump:hover { background: $tc-amber 25%; }
+#btn-pin-close { color: $tc-muted; min-width: 3; }
 #people, #security, #shortcuts { height: auto; padding: 0; margin-bottom: 1; background: transparent; }
 #people { link-style: none; link-style-hover: bold; link-color: $tc-muted; link-color-hover: $tc-accent;
           link-background: transparent; link-background-hover: $tc-accent 15%; margin-bottom: 0; }
@@ -1434,28 +1451,28 @@ Screen { background: $tc-bg; layers: base overlay; }
 .off-clear:hover { background: $tc-red 26%; text-style: bold; }
 #main { width: 1fr; padding: 0; background: $tc-bg; }
 
-#chat { height: 1fr; border: none; background: $tc-bg; padding: 1 3 0 3;
+#chat { height: 1fr; border: none; background: $tc-bg; padding: 1 2 0 2;
         scrollbar-background: $tc-bg; scrollbar-color: $tc-edge;
         scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
-.row { height: auto; width: 1fr; margin-bottom: 1; }
-.row.right { align-horizontal: right; }
+.row { height: auto; width: 1fr; margin-bottom: 0; }
+.row.right { align-horizontal: left; }
 .row.center { align-horizontal: center; }
 
-.b { width: auto; max-width: 76%; height: auto; padding: 0 2; color: $tc-text; }
-.b.has-code { width: 78%; }
-.b.theirs { background: $tc-panel; border: round $tc-edge; }
-.b.mine { background: $tc-accent 11%; border: round $tc-accent; }
-.b.private.theirs { background: $tc-violet 12%; border: round $tc-violet; }
-.b.private.mine { background: $tc-violet 18%; border: round $tc-violet; }
-.b.mention { background: $tc-amber 14%; border: round $tc-amber; }
-.b.locked { min-width: 32; background: $tc-red 12%; border: round $tc-red; }
-.b.file { background: $tc-green 10%; border: round $tc-green; }
-.b.err { min-width: 24; background: $tc-red 12%; border: round $tc-red; }
-.b.info { min-width: 24; background: $tc-panel; border: round $tc-amber; }
-.b.highlight { background: $tc-amber 28%; border: round $tc-amber; }
+.b { width: 1fr; max-width: 100%; height: auto; padding: 0 1; margin-bottom: 1; color: $tc-text; }
+.b.has-code { width: 1fr; }
+.b.theirs { background: transparent; border: none; }
+.b.mine { background: transparent; border: none; }
+.b.private.theirs { background: $tc-violet 10%; border-left: thick $tc-violet; padding: 0 2; }
+.b.private.mine { background: $tc-violet 14%; border-left: thick $tc-violet; padding: 0 2; }
+.b.mention { background: $tc-amber 10%; border-left: thick $tc-amber; padding: 0 2; }
+.b.locked { width: auto; min-width: 32; background: $tc-red 12%; border: round $tc-red; padding: 0 2; }
+.b.file { width: auto; max-width: 78%; background: $tc-panel; border: round $tc-edge; padding: 0 2; }
+.b.err { width: auto; min-width: 24; background: $tc-red 12%; border: round $tc-red; padding: 0 2; }
+.b.info { width: auto; min-width: 24; background: $tc-panel; border: round $tc-amber; padding: 0 2; }
+.b.highlight { background: $tc-amber 20%; border-left: thick $tc-amber; padding: 0 2; }
 .b.welcome { width: 74; max-width: 94%; background: $tc-panel; border: round $tc-accent; padding: 1 3; }
 .sys { width: 1fr; height: auto; color: $tc-faint; text-align: center; margin-bottom: 1; }
-.divider { width: 1fr; height: auto; color: $tc-amber; text-style: bold; text-align: center; margin-bottom: 1; }
+.divider { width: 1fr; height: auto; color: $tc-red; text-style: bold; text-align: center; margin-bottom: 1; }
 
 .msg-head { width: auto; height: 1; margin-bottom: 0; align-vertical: middle; }
 .msg-meta { width: auto; height: 1; margin-right: 1; }
@@ -1477,8 +1494,10 @@ Screen { background: $tc-bg; layers: base overlay; }
 #btn-jump-bottom { min-width: 18; width: auto; height: 1; padding: 0 2; border: none;
                    background: $tc-accent 22%; color: $tc-accent; text-style: bold; }
 #btn-jump-bottom:hover { background: $tc-accent; color: $tc-bg; }
-#composer-wrap { height: auto; background: $tc-panel; border-top: solid $tc-edge; padding: 0 2; }
-#mode { height: 1; padding: 0 1; }
+#composer-wrap { height: auto; background: $tc-bg; border-top: solid $tc-edge; padding: 0 2; }
+#mode-row { height: 1; padding: 0 1; align-vertical: middle; }
+#mode { width: 1fr; height: 1; overflow: hidden; }
+#draft-status { width: auto; height: 1; color: $tc-faint; }
 #reply-bar { display: none; height: 1; background: $tc-bg; border-left: thick $tc-accent;
              padding: 0 1; margin-bottom: 0; align-vertical: middle; }
 #reply-bar.show { display: block; }
@@ -1925,28 +1944,38 @@ class ChatApp(App):
                 yield Static("", id="p-conn", classes="pill info")
                 yield Static("", id="p-lock", classes="pill info")
             with Horizontal(id="body"):
-                with VerticalScroll(id="side"):
-                    yield Static(id="channels-head")
-                    with Vertical(id="channels"):
-                        for rm in self.rooms:
-                            yield RoomButton(rm, active=(rm == self.current_room))
-                    yield Static(id="people")
-                    yield Button("", id="btn-offline", compact=True, flat=True)
-                    yield Vertical(id="offline-box")
-                    yield Static(id="security")
-                    yield Static(id="shortcuts")
-                    yield Static(id="side-footer")
+                with Vertical(id="side"):
+                    with VerticalScroll(id="side-scroll"):
+                        yield Static(id="channels-head")
+                        with Vertical(id="channels"):
+                            for rm in self.rooms:
+                                yield RoomButton(rm, active=(rm == self.current_room))
+                        yield Static(id="people")
+                        yield Button("", id="btn-offline", compact=True, flat=True)
+                        yield Vertical(id="offline-box")
+                        yield Static(id="security")
+                        yield Static(id="shortcuts")
+                    with Vertical(id="side-bottom"):
+                        with Horizontal(id="side-btns"):
+                            yield Button("/invite", id="btn-side-invite", compact=True, flat=True, classes="side-act")
+                            yield Button("F2 Security", id="btn-side-sec", compact=True, flat=True, classes="side-act")
+                        yield Static(id="side-footer")
                 with Vertical(id="main"):
+                    with Horizontal(id="chan-bar"):
+                        yield Static(id="chan-info")
+                        yield Button("Ctrl+K Search", id="btn-chan-search", compact=True, flat=True)
                     with Horizontal(id="pin-bar"):
                         yield Static("", id="pin-text")
-                        yield Button("Jump", id="btn-pin-jump", compact=True, flat=True)
+                        yield Button("p View", id="btn-pin-jump", compact=True, flat=True)
                         yield Button("✕", id="btn-pin-close", compact=True, flat=True)
                     yield VerticalScroll(id="chat")
                     with Horizontal(id="jump-bar"):
                         yield Button("↓ Jump to latest", id="btn-jump-bottom", compact=True, flat=True)
                     yield Static(id="typing")
                     with Vertical(id="composer-wrap"):
-                        yield Static(id="mode")
+                        with Horizontal(id="mode-row"):
+                            yield Static(id="mode")
+                            yield Static("", id="draft-status")
                         with Horizontal(id="reply-bar"):
                             yield Static("", id="reply-text")
                             yield Button("✕", id="btn-cancel-reply", compact=True, flat=True)
@@ -2031,12 +2060,27 @@ class ChatApp(App):
         self.render_splash()
         self.refresh_top()
         self.render_channels()
+        self.render_chan_bar()
         self.render_people()
         self.render_security()
         self.render_shortcuts()
         self.render_side_footer()
         self.render_pin_bar()
         self.update_mode(self.w_input.value)
+
+    def render_chan_bar(self):
+        topics = {
+            "general": "Everyday progress, questions and small wins.",
+            "bugs": "Issue triage, tracebacks and quick fixes.",
+            "deploy": "Releases, CI checks and server status.",
+            "random": "Off-topic banter, links and team updates.",
+        }
+        topic = topics.get(self.current_room, f"Channel #{self.current_room}")
+        t = Text.assemble((f"#{self.current_room}  ", f"bold {T['green']}"), (topic, T["muted"]))
+        try:
+            self.query_one("#chan-info", Static).update(t)
+        except NoMatches:
+            pass
 
     def render_channels(self):
         t = Text()
@@ -2045,14 +2089,16 @@ class ChatApp(App):
         try:
             self.query_one("#channels-head", Static).update(t)
             for b in self.query(RoomButton):
-                b.set_class(b.room == self.current_room, "active")
+                b.set_active(b.room == self.current_room)
         except NoMatches:
             pass
 
     def render_side_footer(self):
-        t = Text(justify="center")
-        t.append("◆ TERMCHAT · TEAM RAEV\n", style=f"bold {T['accent']}")
-        t.append("E2E · SQLite · Voice · AI", style=T["green"])
+        t = Text()
+        t.append("● ", style=f"bold {T['green']}")
+        t.append(f"{self.username}\n", style=f"bold {T['text']}")
+        cipher = "ChaCha20-Poly1305" if self.gkey else "Plaintext"
+        t.append(f"Available · {cipher}", style=T["faint"])
         try:
             self.query_one("#side-footer", Static).update(t)
         except NoMatches:
@@ -2072,7 +2118,7 @@ class ChatApp(App):
         bub, _ = self.bubbles[mid]
         snip = getattr(bub, "msg_snippet", "") or "Pinned message"
         author = getattr(bub, "msg_author", "")
-        lbl.update(Text.assemble(("📌 Pinned ", f"bold {T['amber']}"), (f"{author}: ", f"bold {color_for(author)}"), (snip, T["text"])))
+        lbl.update(Text.assemble(("PINNED  ", f"bold {T['amber']}"), (f"{author} · ", f"bold {color_for(author)}"), (snip, T["amber"])))
         bar.add_class("show")
 
     async def switch_room(self, room: str):
@@ -2085,7 +2131,9 @@ class ChatApp(App):
                 pass
         self.current_room = r
         self.render_channels()
+        self.render_chan_bar()
         self.refresh_top()
+        self.update_mode(self.w_input.value)
         await self.rebuild_chat()
 
     def _section_head(self, t: Text, title: str):
@@ -2229,13 +2277,13 @@ class ChatApp(App):
         w.set_classes(f"pill {kind}")
 
     def refresh_top(self):
-        brand = Text.assemble(("◆ TermChat", f"bold {T['accent']}"), (f"   #{self.current_room}", f"bold {T['text']}"),
-                              (f"   ·  {self.username} @ {self.display_addr}", T["faint"]))
+        brand = Text.assemble(("◆ TERMCHAT / RAEV", f"bold {T['accent']}"),
+                              (f"  {self.username} @ {self.display_addr}", T["faint"]))
         self.query_one("#brand", Static).update(brand)
         new = self.query_one("#p-new", Static)
         new.display = self.unread > 0
         new.update(f"{self.unread} new")
-        self.set_pill("#p-online", f"{len(self.online)} online", "info")
+        self.set_pill("#p-online", f"{len(self.online)} ONLINE", "info")
         if self.conn == "ok":
             text, kind = "● CONNECTED", "ok"
         elif self.conn == "bad":
@@ -2245,13 +2293,13 @@ class ChatApp(App):
                           if self.was_joined or self.attempt else "● CONNECTING"), "warn"
         self.set_pill("#p-conn", text, kind)
         if self.gkey:
-            self.set_pill("#p-lock", "◆ E2E", "ok")
+            self.set_pill("#p-lock", "◆ GROUP ENCRYPTED", "ok")
         else:
             self.set_pill("#p-lock", "▲ UNENCRYPTED", "warn")
 
     def render_people(self):
         t = Text()
-        self._section_head(t, "TEAM")
+        self._section_head(t, "DIRECT MESSAGES")
         on = sorted(self.online)
         all_off = sorted(set(self.keys) - self.online)
         off = [u for u in all_off if u not in self.hidden_offline]
@@ -2346,12 +2394,18 @@ class ChatApp(App):
                 t.append("COMMAND  ", style=f"bold {T['amber']}")
                 t.append("/search /theme /paste /code /send /react /invite /who /fp /clear /help /quit", style=T["muted"])
         else:
-            t.append("TO EVERYONE  ", style=f"bold {T['accent']}")
+            t.append(f"TO #{self.current_room}  ", style=f"bold {T['accent']}")
             if self.gkey:
-                t.append("encrypted with the team password", style=T["green"])
+                t.append("everyone in this channel · encrypted with the team password", style=T["green"])
             else:
-                t.append("not encrypted (no team password)", style=T["amber"])
+                t.append("everyone in this channel · not encrypted (no team password)", style=T["amber"])
         self.w_mode.update(t)
+        try:
+            self.query_one("#draft-status", Static).update(
+                Text("Draft saved locally", style=T["faint"]) if value else ""
+            )
+        except NoMatches:
+            pass
 
     def on_input_changed(self, event: Input.Changed):
         v = event.value
@@ -3579,6 +3633,16 @@ class ChatApp(App):
         elif bid == "btn-jump-bottom":
             self._clear_jump_bar()
             self.w_chat.scroll_end(animate=False)
+            if not self.splash_open:
+                self.w_input.focus()
+        elif bid == "btn-chan-search":
+            self.action_search_chat()
+        elif bid == "btn-side-invite":
+            await self.submit_text("/invite")
+            if not self.splash_open:
+                self.w_input.focus()
+        elif bid == "btn-side-sec":
+            self.action_keys()
             if not self.splash_open:
                 self.w_input.focus()
 
