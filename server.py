@@ -138,6 +138,13 @@ def set_public_url(url: str | None):
         broadcast(CLIENTS.keys(), pack(type="server_info", public_url=url))
 
 
+def _parse_mid(data):
+    try:
+        return int(data.get("mid", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def users_msg():
     return pack(type="users", users=sorted(c["name"] for c in CLIENTS.values()), keys=dict(KEYS))
 
@@ -277,6 +284,77 @@ async def handler(ws):
                         await target.send(pack(type="seen", mid=int(data.get("mid", 0)), frm=name))
                     except (TypeError, ValueError):
                         pass
+
+            elif kind == "edit" and payload:               # edit own group or private message
+                mid = _parse_mid(data)
+                if data.get("to"):
+                    to = str(data.get("to", "")).strip().lower()
+                    if mid and to in KEYS:
+                        if to in INBOX:
+                            for idx, raw_m in enumerate(INBOX[to]):
+                                try:
+                                    m = json.loads(raw_m)
+                                except ValueError:
+                                    continue
+                                if m.get("mid") == mid and m.get("frm") == name and not m.get("deleted"):
+                                    m.pop("text", None); m.pop("ct", None)
+                                    m.update(payload, edited=True)
+                                    INBOX[to][idx] = pack(**m)
+                                    save()
+                                    break
+                        out = pack(type="edit", mid=mid, frm=name, to=to, edited=True, **payload)
+                        target = find_user(to)
+                        if target:
+                            await target.send(out)
+                        if target is not ws:
+                            await ws.send(out)
+                elif mid:
+                    for idx, raw_m in enumerate(HISTORY):
+                        try:
+                            m = json.loads(raw_m)
+                        except ValueError:
+                            continue
+                        if m.get("mid") == mid and m.get("name") == name and not m.get("deleted"):
+                            m.pop("text", None); m.pop("ct", None)
+                            m.update(payload, edited=True)
+                            HISTORY[idx] = pack(**m)
+                            save()
+                            broadcast(CLIENTS.keys(), pack(type="edit", mid=mid, edited=True, **payload))
+                            break
+
+            elif kind == "delete":                         # delete own message for everyone
+                mid = _parse_mid(data)
+                if data.get("to"):
+                    to = str(data.get("to", "")).strip().lower()
+                    if mid and to in KEYS:
+                        if to in INBOX:
+                            INBOX[to] = [
+                                rm for rm in INBOX[to]
+                                if not (json.loads(rm).get("mid") == mid and json.loads(rm).get("frm") == name)
+                            ]
+                            if not INBOX[to]:
+                                INBOX.pop(to, None)
+                            save()
+                        out = pack(type="delete", mid=mid, frm=name, to=to, by=name)
+                        target = find_user(to)
+                        if target:
+                            await target.send(out)
+                        if target is not ws:
+                            await ws.send(out)
+                elif mid:
+                    for idx, raw_m in enumerate(HISTORY):
+                        try:
+                            m = json.loads(raw_m)
+                        except ValueError:
+                            continue
+                        if m.get("mid") == mid and m.get("name") == name:
+                            m.pop("text", None); m.pop("ct", None)
+                            m["deleted"] = True
+                            HISTORY[idx] = pack(**m)
+                            REACTIONS.pop(str(mid), None)
+                            save()
+                            broadcast(CLIENTS.keys(), pack(type="delete", mid=mid, by=name))
+                            break
 
             elif kind == "users":
                 await ws.send(users_msg())

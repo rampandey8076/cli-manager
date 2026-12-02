@@ -199,6 +199,52 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                                 await pilot.pause(0.05)
                             self.assertEqual(app.reactions[box.msg_mid]["👍"], ["alice"])
 
+                            # Undo reaction via #react-undo button
+                            await pilot.click(btns[0])
+                            await pilot.pause(0.1)
+                            await pilot.click("#react-undo")
+                            await pilot.pause(0.2)
+                            for _ in range(20):
+                                if "👍" not in app.reactions.get(box.msg_mid, {}):
+                                    break
+                                await pilot.pause(0.05)
+                            self.assertNotIn("👍", app.reactions.get(box.msg_mid, {}))
+
+                            # Alice sends a message, edits it, then deletes it for everyone
+                            await app.submit_text("oops typo")
+                            for _ in range(30):
+                                if any(b.msg_author == "alice" for b in app.query(ui_client.MessageBox)):
+                                    break
+                                await pilot.pause(0.1)
+                            my_box = [b for b in app.query(ui_client.MessageBox) if b.msg_author == "alice"][-1]
+                            my_btns = {b.action_kind: b for b in my_box.query(ui_client.MsgButton)}
+                            self.assertEqual(set(my_btns), {"react", "reply", "edit", "delete"})
+
+                            await pilot.click(my_btns["edit"])
+                            await pilot.pause(0.1)
+                            self.assertIsInstance(app.screen, ui_client.EditScreen)
+                            app.screen.query_one("#edit-area", ui_client.TextArea).text = "fixed message"
+                            await pilot.click("#ed-save")
+                            await pilot.pause(0.2)
+                            for _ in range(20):
+                                if app.bubbles[my_box.msg_mid][1]["d"].get("edited"):
+                                    break
+                                await pilot.pause(0.05)
+                            self.assertTrue(app.bubbles[my_box.msg_mid][1]["d"].get("edited"))
+                            self.assertEqual(ui_client.unseal(gkey, app.bubbles[my_box.msg_mid][1]["d"]["ct"]), "fixed message")
+
+                            await pilot.click(my_btns["delete"])
+                            await pilot.pause(0.1)
+                            self.assertIsInstance(app.screen, ui_client.ConfirmDeleteScreen)
+                            await pilot.click("#del-yes")
+                            await pilot.pause(0.2)
+                            for _ in range(20):
+                                if app.bubbles[my_box.msg_mid][1]["d"].get("deleted"):
+                                    break
+                                await pilot.pause(0.05)
+                            self.assertTrue(app.bubbles[my_box.msg_mid][1]["d"].get("deleted"))
+                            self.assertEqual(list(my_box.query(ui_client.MsgButton)), [])
+
                             await app.submit_text("/theme dracula")
                             await pilot.pause(0.15)
                             self.assertEqual(app.theme_name, "dracula")

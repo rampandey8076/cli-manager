@@ -428,10 +428,11 @@ class OfflineActionButton(Button):
 
 
 class MessageBox(Vertical):
-    """Interactive rounded chat card with inline header actions (☺ / ↩) and message body."""
+    """Interactive rounded chat card with inline header actions (☺ / ↩ / ✎ / ✕) and message body."""
 
     def __init__(self, head_renderable, body_renderable, classes: str, mid: int | None = None,
-                 author: str = "", snippet: str = "", peer: str | None = None, can_act: bool = False):
+                 author: str = "", snippet: str = "", peer: str | None = None,
+                 can_act: bool = False, mine: bool = False, deleted: bool = False):
         super().__init__(classes=classes)
         self.head_renderable = head_renderable
         self.body_renderable = body_renderable
@@ -439,21 +440,35 @@ class MessageBox(Vertical):
         self.msg_author = author
         self.msg_snippet = snippet
         self.msg_peer = peer
-        self.can_act = can_act and (mid is not None)
+        self.mine = mine
+        self.deleted = deleted
+        self.can_act = can_act and (mid is not None) and (not deleted)
 
     def compose(self) -> ComposeResult:
         with Horizontal(classes="msg-head"):
             yield Static(self.head_renderable, classes="msg-meta")
             if self.can_act:
-                yield MsgButton("☺", "react", self.msg_mid, self.msg_author, self.msg_snippet,
-                                self.msg_peer, tooltip="React to message")
-                yield MsgButton("↩", "reply", self.msg_mid, self.msg_author, self.msg_snippet,
+                yield MsgButton(ICONS["react"], "react", self.msg_mid, self.msg_author, self.msg_snippet,
+                                self.msg_peer, tooltip="React / undo reaction")
+                yield MsgButton(ICONS["reply"], "reply", self.msg_mid, self.msg_author, self.msg_snippet,
                                 self.msg_peer, tooltip="Reply to message")
+                if self.mine:
+                    yield MsgButton("✎", "edit", self.msg_mid, self.msg_author, self.msg_snippet,
+                                    self.msg_peer, tooltip="Edit message")
+                    yield MsgButton(ICONS["close"], "delete", self.msg_mid, self.msg_author, self.msg_snippet,
+                                    self.msg_peer, tooltip="Delete for everyone")
         yield Static(self.body_renderable, classes="msg-body")
 
-    def update_body(self, body_renderable):
+    def update_message(self, head_renderable, body_renderable, deleted: bool = False):
+        self.head_renderable = head_renderable
         self.body_renderable = body_renderable
+        self.query_one(".msg-meta", Static).update(head_renderable)
         self.query_one(".msg-body", Static).update(body_renderable)
+        if deleted and not self.deleted:
+            self.deleted = True
+            self.can_act = False
+            for btn in list(self.query(MsgButton)):
+                btn.remove()
 
 
 class ReactScreen(ModalScreen):
@@ -481,6 +496,9 @@ class ReactScreen(ModalScreen):
                  background: $tc-bg; color: $tc-text; border: none; }
     .emoji-btn:hover { background: $tc-accent 28%; color: $tc-accent; }
     .emoji-btn.active { background: $tc-accent; color: $tc-bg; text-style: bold; }
+    #react-undo { min-width: 18; width: auto; height: 1; padding: 0 2; margin-bottom: 1;
+                  background: $tc-red 16%; color: $tc-red; border: none; }
+    #react-undo:hover { background: $tc-red 30%; text-style: bold; }
     #react-hint { height: 1; text-align: center; }
     """
 
@@ -507,11 +525,16 @@ class ReactScreen(ModalScreen):
                         cls = "emoji-btn active" if em in self.active else "emoji-btn"
                         lbl = Text.assemble((em + " ", col), (label, T["bg"] if em in self.active else T["text"]))
                         yield Button(lbl, id=f"em-{idx}", compact=True, classes=cls)
-            yield Static(Text("Click a reaction or press 1-9 / 0   ·   Esc cancel", style=T["faint"]), id="react-hint")
+            if self.active:
+                with Horizontal(classes="react-row"):
+                    yield Button("✕ Undo my reaction", id="react-undo", compact=True)
+            yield Static(Text("Click a reaction (click again to undo) or press 1-9 / 0   ·   Esc cancel", style=T["faint"]), id="react-hint")
 
     def on_button_pressed(self, event: Button.Pressed):
         bid = event.button.id or ""
-        if bid.startswith("em-"):
+        if bid == "react-undo":
+            self.dismiss("__UNDO__")
+        elif bid.startswith("em-"):
             self.dismiss(self.choices[int(bid.split("-", 1)[1])])
 
     def action_pick_0(self): self.dismiss(self.choices[0])
@@ -525,6 +548,87 @@ class ReactScreen(ModalScreen):
     def action_pick_8(self): self.dismiss(self.choices[8])
     def action_pick_9(self): self.dismiss(self.choices[9])
     def action_cancel(self): self.dismiss(None)
+
+
+class EditScreen(ModalScreen):
+    """Modal to edit one of your own sent messages."""
+    BINDINGS = [Binding("escape", "cancel", "Cancel"), Binding("ctrl+s", "save", "Save")]
+    CSS = """
+    EditScreen { align: center middle; background: black 70%; }
+    #edit-card { width: 76; max-width: 94%; height: 18; background: $tc-panel;
+                 border: round $tc-accent; padding: 1 2; }
+    #edit-title { height: 1; margin-bottom: 1; }
+    #edit-area { height: 1fr; background: $tc-bg; color: $tc-text; }
+    #edit-actions { height: auto; margin-top: 1; align-horizontal: right; }
+    .ed-btn { min-width: 10; width: auto; height: 1; padding: 0 2; margin-left: 1; border: none; }
+    #ed-save { background: $tc-accent; color: $tc-bg; text-style: bold; }
+    #ed-cancel { background: $tc-bg; color: $tc-muted; }
+    """
+
+    def __init__(self, initial_text: str):
+        super().__init__()
+        self.initial_text = initial_text
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="edit-card"):
+            yield Static(Text.assemble(("✎ Edit message", f"bold {T['accent']}"),
+                                       ("   Ctrl+S save · Esc cancel", T["faint"])), id="edit-title")
+            yield TextArea(self.initial_text, id="edit-area", show_line_numbers=False)
+            with Horizontal(id="edit-actions"):
+                yield Button("Save", id="ed-save", compact=True, classes="ed-btn")
+                yield Button("Cancel", id="ed-cancel", compact=True, classes="ed-btn")
+
+    def on_mount(self):
+        self.query_one("#edit-area", TextArea).focus()
+
+    def on_button_pressed(self, event: Button.Pressed):
+        if event.button.id == "ed-save":
+            self.action_save()
+        elif event.button.id == "ed-cancel":
+            self.action_cancel()
+
+    def action_save(self):
+        self.dismiss(self.query_one("#edit-area", TextArea).text)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
+class ConfirmDeleteScreen(ModalScreen):
+    """Confirmation dialog before deleting a message for everyone."""
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    CSS = """
+    ConfirmDeleteScreen { align: center middle; background: black 70%; }
+    #del-card { width: 56; max-width: 92%; height: auto; background: $tc-panel;
+                border: round $tc-red; padding: 1 2; }
+    #del-body { height: auto; margin-bottom: 1; }
+    #del-actions { height: auto; align-horizontal: right; }
+    .del-btn { min-width: 10; width: auto; height: 1; padding: 0 2; margin-left: 1; border: none; }
+    #del-yes { background: $tc-red; color: $tc-bg; text-style: bold; }
+    #del-no { background: $tc-bg; color: $tc-muted; }
+    """
+
+    def __init__(self, snippet: str):
+        super().__init__()
+        self.snippet = snippet
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="del-card"):
+            t = Text()
+            t.append("Delete message for everyone?\n", style=f"bold {T['red']}")
+            if self.snippet:
+                t.append(f"“{self.snippet}”\n", style=T["muted"])
+            t.append("This removes the message for all teammates.", style=T["faint"])
+            yield Static(t, id="del-body")
+            with Horizontal(id="del-actions"):
+                yield Button("Delete for everyone", id="del-yes", compact=True, classes="del-btn")
+                yield Button("Cancel", id="del-no", compact=True, classes="del-btn")
+
+    def on_button_pressed(self, event: Button.Pressed):
+        self.dismiss(event.button.id == "del-yes")
+
+    def action_cancel(self):
+        self.dismiss(False)
 
 
 class FilePickerScreen(ModalScreen):
@@ -1303,15 +1407,22 @@ class ChatApp(App):
         return q
 
     def build_chat(self, d):
-        text, tag = self.read_group(d)
         mine = d["name"] == self.username
         head = Text()
         head.append("You" if mine else d["name"], style=f"bold {T['accent'] if mine else color_for(d['name'])}")
         head.append(f"  {hhmm(d)}", style=T["faint"])
+        if d.get("deleted"):
+            parts = [Text("⊘ This message was deleted", style=f"italic {T['faint']}")]
+            cls = "mine" if mine else "theirs"
+            return head, Group(*parts), cls, mine, False, ""
+
+        text, tag = self.read_group(d)
         if tag == "(enc)":
             head.append("  ◆", style=T["green"])
         elif tag == "(plain)":
             head.append("  ▲ unencrypted", style=T["amber"])
+        if d.get("edited"):
+            head.append("  (edited)", style=T["faint"])
         parts = []
         snippet = ""
         if tag == "(locked)":
@@ -1334,7 +1445,6 @@ class ChatApp(App):
         return head, Group(*parts), cls, mine, tag != "(locked)", snippet
 
     def build_private(self, d):
-        text, tag = self.read_private(d)
         mine = d["frm"] == self.username
         head = Text()
         if mine:
@@ -1346,8 +1456,16 @@ class ChatApp(App):
             head.append(" → you", style=T["violet"])
         head.append("  PRIVATE", style=f"bold {T['violet']}")
         head.append(f"  {hhmm(d)}", style=T["faint"])
+        if d.get("deleted"):
+            parts = [Text("⊘ This message was deleted", style=f"italic {T['faint']}")]
+            cls = f"private {'mine' if mine else 'theirs'}"
+            return head, Group(*parts), cls, mine, False, ""
+
+        text, tag = self.read_private(d)
         if tag == "(enc)":
             head.append("  ◆", style=T["green"])
+        if d.get("edited"):
+            head.append("  (edited)", style=T["faint"])
         parts = []
         snippet = ""
         if tag == "(locked)":
@@ -1388,7 +1506,8 @@ class ChatApp(App):
             head, body, cls, mine, can_act, snippet = self.build_chat(d)
             mid = d.get("mid")
             bub = MessageBox(head, body, classes=f"b {cls}", mid=mid, author=d["name"],
-                             snippet=snippet, peer=None, can_act=can_act)
+                             snippet=snippet, peer=None, can_act=can_act,
+                             mine=mine, deleted=bool(d.get("deleted")))
             self.mount_row(bub, "right" if mine else "left")
             if mid is not None:
                 self.bubbles[mid] = (bub, s)
@@ -1399,7 +1518,8 @@ class ChatApp(App):
             mid = d.get("mid")
             peer = d["to"] if mine else d["frm"]
             bub = MessageBox(head, body, classes=f"b {cls}", mid=mid, author=d["frm"],
-                             snippet=snippet, peer=peer, can_act=can_act)
+                             snippet=snippet, peer=peer, can_act=can_act,
+                             mine=mine, deleted=bool(d.get("deleted")))
             self.mount_row(bub, "right" if mine else "left")
             if mid is not None:
                 self.bubbles[mid] = (bub, s)
@@ -1464,9 +1584,10 @@ class ChatApp(App):
         if not e:
             return
         bub, s = e
-        body = (self.build_chat(s["d"]) if s["k"] == "chat" else self.build_private(s["d"]))[1]
+        res = self.build_chat(s["d"]) if s["k"] == "chat" else self.build_private(s["d"])
+        head, body = res[0], res[1]
         if isinstance(bub, MessageBox):
-            bub.update_body(body)
+            bub.update_message(head, body, deleted=bool(s["d"].get("deleted")))
         else:
             bub.update(body)
 
@@ -1704,6 +1825,27 @@ class ChatApp(App):
                 if not who:
                     del self.reactions[mid][emoji]
                 self.refresh_bubble(mid)
+        elif t == "edit":
+            mid = int(d.get("mid", 0))
+            entry = self.bubbles.get(mid)
+            if entry:
+                _, s = entry
+                s["d"].pop("text", None); s["d"].pop("ct", None)
+                if d.get("ct"):
+                    s["d"]["ct"] = d["ct"]
+                if d.get("text"):
+                    s["d"]["text"] = d["text"]
+                s["d"]["edited"] = True
+                self.refresh_bubble(mid)
+        elif t == "delete":
+            mid = int(d.get("mid", 0))
+            entry = self.bubbles.get(mid)
+            if entry:
+                _, s = entry
+                s["d"].pop("text", None); s["d"].pop("ct", None)
+                s["d"]["deleted"] = True
+                self.reactions.pop(mid, None)
+                self.refresh_bubble(mid)
         elif t == "seen":
             self.seen_by[d["mid"]] = d["frm"]
             self.refresh_bubble(d["mid"])
@@ -1893,9 +2035,15 @@ class ChatApp(App):
             if btn.action_kind == "react":
                 active = {em for em, who in self.reactions.get(btn.msg_mid, {}).items() if self.username in who}
 
-                def on_pick(emoji, mid=btn.msg_mid, peer=btn.msg_peer):
-                    if emoji and self.joined:
-                        payload = {"type": "react", "mid": mid, "emoji": emoji}
+                def on_pick(res, mid=btn.msg_mid, peer=btn.msg_peer, cur_active=sorted(active)):
+                    if res == "__UNDO__" and self.joined:
+                        for em in cur_active:
+                            payload = {"type": "react", "mid": mid, "emoji": em}
+                            if peer:
+                                payload["to"] = peer
+                            self.run_worker(self.send_json(payload), group="net")
+                    elif res and self.joined:
+                        payload = {"type": "react", "mid": mid, "emoji": res}
                         if peer:
                             payload["to"] = peer
                         self.run_worker(self.send_json(payload), group="net")
@@ -1905,6 +2053,46 @@ class ChatApp(App):
                 self.push_screen(ReactScreen(btn.msg_author, btn.msg_snippet, active), on_pick)
             elif btn.action_kind == "reply":
                 self.start_reply(btn.msg_mid, btn.msg_author, btn.msg_snippet, btn.msg_peer)
+            elif btn.action_kind == "edit":
+                entry = self.bubbles.get(btn.msg_mid)
+                if not entry:
+                    return
+                _, s = entry
+                raw_text, tag = self.read_private(s["d"]) if s["k"] == "private" else self.read_group(s["d"])
+                if tag == "(locked)":
+                    return
+                reply_hdr, clean_body = decode_reply(raw_text)
+
+                def on_edit(new_body, mid=btn.msg_mid, peer=btn.msg_peer, rh=reply_hdr):
+                    if new_body is not None and new_body.strip() and self.joined:
+                        full = encode_reply(new_body.strip(), {"mid": rh.get("mid"), "author": rh["by"], "snippet": rh["q"]}) if rh else new_body.strip()
+                        if len(full.encode()) > MAX_TEXT_BYTES:
+                            self.add_error(f"Edited message too long (max {MAX_TEXT_BYTES} bytes)")
+                        else:
+                            payload = {"type": "edit", "mid": mid}
+                            if peer:
+                                payload["to"] = peer
+                                payload["ct"] = seal(dm_key(self.priv, self.keys[peer]), full)
+                            elif self.gkey:
+                                payload["ct"] = seal(self.gkey, full)
+                            else:
+                                payload["text"] = full
+                            self.run_worker(self.send_json(payload), group="net")
+                    if not self.splash_open:
+                        self.w_input.focus()
+
+                self.push_screen(EditScreen(clean_body), on_edit)
+            elif btn.action_kind == "delete":
+                def on_del(confirmed, mid=btn.msg_mid, peer=btn.msg_peer):
+                    if confirmed and self.joined:
+                        payload = {"type": "delete", "mid": mid}
+                        if peer:
+                            payload["to"] = peer
+                        self.run_worker(self.send_json(payload), group="net")
+                    if not self.splash_open:
+                        self.w_input.focus()
+
+                self.push_screen(ConfirmDeleteScreen(btn.msg_snippet), on_del)
             return
         if isinstance(btn, OfflineActionButton):
             if btn.op == "dm":
