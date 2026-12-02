@@ -54,9 +54,16 @@ CLIENTS = {}      # websocket -> {"name": str, "pub": str}   (online users)
 KEYS = {}         # name -> public key                        (everyone who ever joined)
 HISTORY = []      # last group messages (JSON strings)
 INBOX = {}        # name -> [JSON strings] waiting for an offline user
+def _default_salt() -> str:
+    env_salt = os.environ.get("TERMCHAT_ROOM_SALT", "").strip()
+    if env_salt:
+        return env_salt
+    return hashlib.sha256(f"termchat-salt-v2:{DATA_FILE.name}".encode()).hexdigest()[:32]
+
+
 REACTIONS = {}    # str(mid) -> {emoji: [names]}   (only for messages still in HISTORY)
 PINS = set()      # pinned message IDs
-STATE = {"next": 1, "pw_tag": "", "salt": os.urandom(16).hex()}
+STATE = {"next": 1, "pw_tag": "", "salt": _default_salt()}
 PUBLIC_URL = {"url": None}
 ADMIN_KEY = os.environ.get("TERMCHAT_ADMIN_KEY", "")
 ACCESS_TOKEN = os.environ.get("TERMCHAT_ACCESS_TOKEN", "")

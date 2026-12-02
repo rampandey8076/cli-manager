@@ -56,6 +56,7 @@ from crypto import (
     fingerprint,
     group_key,
     load_identity,
+    make_ca_ssl_context,
     make_dh_proof,
     pin_check,
     pw_verify_tag,
@@ -66,7 +67,7 @@ from crypto import (
     unseal_bytes,
 )
 from db import ClientDB
-from invite import Endpoint, encode_invite, lan_ip, parse_address, verified_ssl_context
+from invite import Endpoint, encode_invite, lan_ip, parse_address
 from voice import fmt_duration, play_audio_blocking, start_playback, start_recording, stop_playback, stop_recording, wav_duration
 
 
@@ -2571,7 +2572,7 @@ class ChatApp(App):
         kw = {}
         if self.scheme == "wss":
             if self.verify_ca:
-                kw["ssl"] = verified_ssl_context()
+                kw["ssl"] = make_ca_ssl_context()
             else:
                 ctx = ssl.create_default_context()
                 ctx.check_hostname = False
