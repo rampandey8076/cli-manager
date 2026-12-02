@@ -1117,6 +1117,57 @@ class SearchScreen(ModalScreen):
         self.dismiss(None)
 
 
+class AttachMenuScreen(ModalScreen):
+    """Compact attach menu matching the + Attach mockup."""
+
+    BINDINGS = [Binding("escape", "cancel", "Close")]
+    CSS = """
+    AttachMenuScreen { align: left bottom; background: black 45%; padding: 0 0 4 2; }
+    #att-card { width: 44; max-width: 94%; height: auto; background: $tc-panel;
+                border: round $tc-accent; padding: 1 1; }
+    .att-item { width: 1fr; height: 1; padding: 0 1; margin-bottom: 1;
+                background: transparent; color: $tc-text; border: none; content-align: left middle; }
+    .att-item:hover, .att-item:focus { background: $tc-accent 20%; color: $tc-accent; text-style: bold; }
+    #att-hint { height: auto; border-top: solid $tc-edge; padding: 1 1 0 1; color: $tc-faint; }
+    """
+
+    def compose(self) -> ComposeResult:
+        items = [
+            ("files", "Files & folders", "^F"),
+            ("code", "Code file / snippet", "</>"),
+            ("paste", "Paste from clipboard", "^V"),
+            ("git", "Share git status", "/git"),
+        ]
+        with Vertical(id="att-card"):
+            for op, label, key in items:
+                lbl = Text.assemble((f"{label:<28}", T["text"]), (f"{key:>8}", T["muted"]))
+                yield Button(lbl, id=f"att-{op}", compact=True, flat=True, classes="att-item")
+            yield Static("↑↓ select · Enter choose · Esc close", id="att-hint")
+
+    def on_mount(self):
+        self.query_one("#att-files", Button).focus()
+
+    def on_key(self, event):
+        if event.key not in ("up", "down"):
+            return
+        btns = list(self.query(".att-item"))
+        if not btns:
+            return
+        idx = btns.index(self.focused) if self.focused in btns else 0
+        nxt = (idx - 1) % len(btns) if event.key == "up" else (idx + 1) % len(btns)
+        btns[nxt].focus()
+        event.stop()
+        event.prevent_default()
+
+    def on_button_pressed(self, event: Button.Pressed):
+        bid = event.button.id or ""
+        if bid.startswith("att-"):
+            self.dismiss(bid[4:])
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
 class FilePickerScreen(ModalScreen):
     """Interactive File & Folder Manager to attach files, folders (.zip), or code snippets."""
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
@@ -1325,22 +1376,25 @@ PASTE_LANGS = ["python", "javascript", "typescript", "bash", "json", "rust", "go
 
 
 class PasteScreen(ModalScreen):
-    BINDINGS = [Binding("escape", "cancel", "Cancel"), Binding("ctrl+s", "send", "Send")]
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel"),
+        Binding("ctrl+s", "send", "Send"),
+        Binding("ctrl+enter", "send", "Send", show=False),
+    ]
     CSS = """
-    PasteScreen { align: center middle; background: black 70%; }
-    #paste { width: 94; max-width: 96%; height: 28; background: $tc-panel; border: round $tc-accent; padding: 1 2; }
+    PasteScreen { align: center middle; background: black 65%; }
+    #paste { width: 96; max-width: 96%; height: 28; background: $tc-panel; border: round $tc-green; padding: 1 2; }
     #paste-title { height: 1; margin-bottom: 1; }
     #paste-langs { height: 1; margin-bottom: 1; scrollbar-size-horizontal: 0; }
     .pl-btn { min-width: 6; width: auto; height: 1; padding: 0 1; margin-right: 1;
               background: $tc-bg; color: $tc-muted; border: none; }
-    .pl-btn:hover { background: $tc-accent 22%; color: $tc-accent; }
-    .pl-btn.active { background: $tc-accent; color: $tc-bg; text-style: bold; }
-    #code { height: 1fr; background: $tc-bg; color: $tc-text; border: round $tc-edge; }
-    #code:focus { border: round $tc-accent; }
-    #paste-foot { height: auto; margin-top: 1; align-vertical: middle; }
+    .pl-btn:hover { background: $tc-green 22%; color: $tc-green; }
+    .pl-btn.active { background: $tc-green; color: $tc-bg; text-style: bold; }
+    #code { height: 1fr; background: $tc-bg; color: $tc-text; border: none; }
+    #paste-foot { height: auto; margin-top: 1; border-top: solid $tc-edge; padding-top: 1; align-vertical: middle; }
     #paste-hint { width: 1fr; height: 1; }
     .paste-act { min-width: 10; width: auto; height: 1; padding: 0 2; margin-left: 1; border: none; }
-    #paste-send { background: $tc-accent; color: $tc-bg; text-style: bold; }
+    #paste-send { background: $tc-green; color: $tc-bg; text-style: bold; }
     #paste-cancel { background: $tc-bg; color: $tc-muted; }
     """
 
@@ -1349,8 +1403,10 @@ class PasteScreen(ModalScreen):
         self.lang = (lang or "text").lower()
 
     def _title_text(self) -> Text:
-        return Text.assemble((f"{ICONS['code']} Share a code snippet", f"bold {T['accent']}"),
-                             (f"   language: {self.lang}", T["muted"]))
+        return Text.assemble(("CODE MODE", f"bold {T['green']}"),
+                             ("  ·  language: ", T["muted"]),
+                             (f"{self.lang} ▾", f"bold {T['accent']}"),
+                             ("   (auto-formatted)", T["faint"]))
 
     def compose(self) -> ComposeResult:
         langs = list(PASTE_LANGS)
@@ -1364,7 +1420,7 @@ class PasteScreen(ModalScreen):
                     yield Button(l, id=f"pl-{l}", compact=True, classes=cls)
             yield TextArea(id="code", show_line_numbers=True)
             with Horizontal(id="paste-foot"):
-                yield Static(Text("Ctrl+S  send to everyone   ·   Esc  cancel", style=T["faint"]), id="paste-hint")
+                yield Static(Text("Enter new line · Ctrl+S send as code block · Tab indent · Esc back to text", style=T["faint"]), id="paste-hint")
                 yield Button("Send", id="paste-send", compact=True, classes="paste-act")
                 yield Button("Cancel", id="paste-cancel", compact=True, classes="paste-act")
 
@@ -2431,14 +2487,19 @@ class ChatApp(App):
             self.w_typing.update(Text(text, style=f"italic {T['faint']}"))
         if self.rec_proc is not None:
             sec = int(now - self.rec_start)
-            if sec != self._rec_timer_tick:
-                self._rec_timer_tick = sec
-                try:
-                    self.query_one("#rec-text", Static).update(
-                        Text(f"● REC  {fmt_duration(sec)}   (click Send or press Ctrl+R)", style=f"bold {T['red']}")
+            wave_chars = "▁▂▃▅▇█▆▄▂▅▇█▅▃▁▂▄▆█▅▃"
+            shift = int(now * 6) % len(wave_chars)
+            wave = wave_chars[shift:] + wave_chars[:shift]
+            try:
+                self.query_one("#rec-text", Static).update(
+                    Text.assemble(
+                        (f"● REC {fmt_duration(sec)}  ", f"bold {T['red']}"),
+                        (wave[:18], T["red"]),
+                        ("   max 2:00 · Esc cancel · Ctrl+R / Send", T["faint"]),
                     )
-                except NoMatches:
-                    pass
+                )
+            except NoMatches:
+                pass
         if self.active_voice_btn is not None and self.active_voice_btn.playing:
             self.active_voice_btn.refresh_label()
         if self._unseen_below and self._near_bottom():
@@ -2522,8 +2583,8 @@ class ChatApp(App):
     def build_chat(self, d):
         mine = d["name"] == self.username
         head = Text()
+        head.append(f"{hhmm(d)}  ", style=T["faint"])
         head.append("You" if mine else d["name"], style=f"bold {T['accent'] if mine else color_for(d['name'])}")
-        head.append(f"  {hhmm(d)}", style=T["faint"])
         if d.get("deleted"):
             parts = [Text("⊘ This message was deleted", style=f"italic {T['faint']}")]
             cls = "mine" if mine else "theirs"
@@ -2557,6 +2618,7 @@ class ChatApp(App):
     def build_private(self, d):
         mine = d["frm"] == self.username
         head = Text()
+        head.append(f"{hhmm(d)}  ", style=T["faint"])
         if mine:
             head.append("You", style=f"bold {T['accent']}")
             head.append(" → ", style=T["violet"])
@@ -2565,7 +2627,6 @@ class ChatApp(App):
             head.append(d["frm"], style=f"bold {color_for(d['frm'])}")
             head.append(" → you", style=T["violet"])
         head.append("  PRIVATE", style=f"bold {T['violet']}")
-        head.append(f"  {hhmm(d)}", style=T["faint"])
         if d.get("deleted"):
             parts = [Text("⊘ This message was deleted", style=f"italic {T['faint']}")]
             cls = f"private {'mine' if mine else 'theirs'}"
@@ -3579,7 +3640,48 @@ class ChatApp(App):
             self.render_people()
             return
         if bid == "btn-attach":
-            self.action_open_files()
+            if not self.joined:
+                self.add_error("Not connected yet")
+                return
+
+            def on_att(op):
+                if op == "files":
+                    self.action_open_files()
+                elif op == "code":
+                    def on_paste(res):
+                        if res:
+                            lang, code = res
+                            self.after_paste(lang, code)
+                        if not self.splash_open:
+                            self.w_input.focus()
+                    self.push_screen(PasteScreen("python"), on_paste)
+                elif op == "paste":
+                    clip = ""
+                    try:
+                        import subprocess
+                        if sys.platform == "darwin":
+                            clip = subprocess.check_output(["pbpaste"], text=True, timeout=1.5)
+                        elif sys.platform.startswith("linux"):
+                            clip = subprocess.check_output(["xclip", "-o", "-selection", "clipboard"], text=True, timeout=1.5)
+                    except Exception:
+                        clip = ""
+                    if clip:
+                        pos = self.w_input.cursor_position
+                        val = self.w_input.value
+                        self.w_input.value = val[:pos] + clip + val[pos:]
+                        self.w_input.cursor_position = pos + len(clip)
+                    else:
+                        self.notify("Clipboard empty or unavailable — paste with Cmd+V / Ctrl+V", timeout=3)
+                    if not self.splash_open:
+                        self.w_input.focus()
+                elif op == "git":
+                    self.run_worker(self.submit_text("/git"), group="net")
+                    if not self.splash_open:
+                        self.w_input.focus()
+                elif not self.splash_open:
+                    self.w_input.focus()
+
+            self.push_screen(AttachMenuScreen(), on_att)
         elif bid == "btn-code":
             if self.joined:
                 def on_paste(res):
