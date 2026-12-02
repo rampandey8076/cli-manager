@@ -158,8 +158,23 @@ MAX_FILE_BYTES = 2 * 1024 * 1024                    # 2 MB limit
 MAX_TEXT_BYTES = 12000                              # per message (keeps encrypted size under the server limit)
 MAX_WS = 6 * 1024 * 1024
 NO_TLS = os.environ.get("TERMCHAT_NO_TLS") == "1"
-COMMANDS = ["/send ", "/code ", "/paste", "/react ", "/theme ", "/invite", "/receipts ", "/who", "/fp",
+COMMANDS = ["/send ", "/code ", "/paste", "/react ", "/search ", "/find ", "/theme ", "/invite", "/receipts ", "/who", "/fp",
             "/clear", "/help", "/quit"]
+COMMAND_DOCS = [
+    ("/search", "search message history (Ctrl+K)"),
+    ("/theme", "open theme picker (Ctrl+T)"),
+    ("/paste", "multi-line code snippet"),
+    ("/code", "share a code file"),
+    ("/send", "send file or folder (Ctrl+F)"),
+    ("/react", "react to a message"),
+    ("/invite", "show invite code / URL"),
+    ("/who", "who is online"),
+    ("/fp", "key fingerprints (F2)"),
+    ("/receipts", "toggle read receipts (on/off)"),
+    ("/clear", "clear local chat view (Ctrl+L)"),
+    ("/help", "about & shortcuts (F1)"),
+    ("/quit", "leave TermChat (Ctrl+Q)"),
+]
 EMOJI = {
     "up": "👍", "heart": "♥", "fire": "🔥", "rocket": "🚀", "eyes": "👀",
     "bug": "🐞", "fix": "🛠", "fast": "⚡", "100": "💯", "ok": "✔",
@@ -764,17 +779,33 @@ class EmojiSendScreen(ModalScreen):
     """Pick any emoji/icon to insert into the message composer."""
 
     BINDINGS = [Binding("escape", "cancel", "Close")]
+    CSS = """
+    EmojiSendScreen { align: center middle; background: black 65%; }
+    #react-box { width: 76; max-width: 96%; height: auto; max-height: 90%; background: $tc-panel;
+                 border: round $tc-accent; padding: 1 2; }
+    #react-title { height: 1; }
+    #react-preview { height: 1; margin-bottom: 1; }
+    .react-row { height: auto; align-horizontal: center; margin-bottom: 1; }
+    .react-pick { min-width: 15; width: 1fr; height: 1; padding: 0 1; margin: 0 1;
+                  background: $tc-bg; color: $tc-text; border: none; content-align: left middle; }
+    .react-pick:hover { background: $tc-accent 25%; color: $tc-accent; text-style: bold; }
+    .react-pick:focus { background: $tc-accent 20%; color: $tc-accent; }
+    #react-foot { height: auto; margin-top: 1; align-horizontal: right; }
+    #em-cancel { min-width: 10; width: auto; height: 1; padding: 0 2; border: none;
+                 background: $tc-bg; color: $tc-muted; }
+    #em-cancel:hover { color: $tc-text; background: $tc-edge; }
+    """
 
     def compose(self) -> ComposeResult:
         with Vertical(id="react-box"):
             yield Static(Text("Send Icon / Emoji", style=f"bold {T['accent']}"), id="react-title")
-            yield Static(Text("Click any icon to insert into your message", style=T["muted"]), id="react-preview")
+            yield Static(Text("Click any icon to insert into your message   ·   Esc close", style=T["muted"]), id="react-preview")
             for row in range(0, len(SEND_EMOJIS), 4):
                 with Horizontal(classes="react-row"):
-                    for em, lbl in SEND_EMOJIS[row:row + 4]:
-                        yield Button(f"{em} {lbl}", id=f"em-{row}-{SEND_EMOJIS.index((em, lbl))}", classes="react-pick")
+                    for idx, (em, lbl) in enumerate(SEND_EMOJIS[row:row + 4], start=row):
+                        yield Button(f"{em} {lbl}", id=f"em-{row}-{idx}", compact=True, classes="react-pick")
             with Horizontal(id="react-foot"):
-                yield Button("Close", id="em-cancel", variant="default")
+                yield Button("Close", id="em-cancel", compact=True)
 
     def on_button_pressed(self, event: Button.Pressed):
         bid = event.button.id or ""
@@ -784,6 +815,155 @@ class EmojiSendScreen(ModalScreen):
         if bid.startswith("em-"):
             idx = int(bid.rsplit("-", 1)[-1])
             self.dismiss(SEND_EMOJIS[idx][0])
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
+class ThemePickerScreen(ModalScreen):
+    """Interactive theme selector with live color swatch previews."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    CSS = """
+    ThemePickerScreen { align: center middle; background: black 65%; }
+    #th-card { width: 62; max-width: 94%; height: auto; background: $tc-panel;
+               border: round $tc-accent; padding: 1 2; }
+    #th-title { height: 1; }
+    #th-sub { height: 1; margin-bottom: 1; }
+    .th-btn { width: 1fr; height: 1; padding: 0 1; margin-bottom: 1;
+              background: $tc-bg; color: $tc-text; border: none; content-align: left middle; }
+    .th-btn:hover { background: $tc-accent 22%; color: $tc-accent; text-style: bold; }
+    .th-btn.active { background: $tc-accent 18%; border-left: thick $tc-accent; text-style: bold; }
+    #th-foot { height: auto; margin-top: 1; align-horizontal: right; }
+    #th-cancel { min-width: 10; width: auto; height: 1; padding: 0 2; border: none;
+                 background: $tc-bg; color: $tc-muted; }
+    """
+
+    def __init__(self, current_theme: str):
+        super().__init__()
+        self.current_theme = current_theme
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="th-card"):
+            yield Static(Text("◆ Choose Theme", style=f"bold {T['accent']}"), id="th-title")
+            yield Static(Text("Click a theme or press Enter   ·   Esc cancel", style=T["muted"]), id="th-sub")
+            for name, pal in THEMES.items():
+                is_cur = name == self.current_theme
+                lbl = Text()
+                for key in ("bg", "panel", "accent", "violet", "green", "amber"):
+                    lbl.append("██", style=pal[key])
+                lbl.append(f"  {name:<10}", style=f"bold {pal['accent'] if is_cur else T['text']}")
+                if is_cur:
+                    lbl.append("  ● current", style=f"bold {T['green']}")
+                cls = "th-btn active" if is_cur else "th-btn"
+                yield Button(lbl, id=f"th-{name}", compact=True, classes=cls)
+            with Horizontal(id="th-foot"):
+                yield Button("Close", id="th-cancel", compact=True)
+
+    def on_button_pressed(self, event: Button.Pressed):
+        bid = event.button.id or ""
+        if bid == "th-cancel":
+            self.dismiss(None)
+        elif bid.startswith("th-"):
+            self.dismiss(bid[3:])
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
+class SearchResultButton(Button):
+    """Search result row holding the target message ID without static widget IDs."""
+
+    def __init__(self, label, mid: int, **kwargs):
+        super().__init__(label, **kwargs)
+        self.target_mid = mid
+
+
+class SearchScreen(ModalScreen):
+    """Search through chat history and jump directly to a message."""
+
+    BINDINGS = [Binding("escape", "cancel", "Close")]
+    CSS = """
+    SearchScreen { align: center middle; background: black 65%; }
+    #sr-card { width: 84; max-width: 96%; height: 28; max-height: 90%; background: $tc-panel;
+               border: round $tc-accent; padding: 1 2; }
+    #sr-title { height: 1; margin-bottom: 1; }
+    #sr-input { background: $tc-bg; border: round $tc-edge; color: $tc-text; margin-bottom: 1; }
+    #sr-input:focus { border: round $tc-accent; }
+    #sr-count { height: 1; margin-bottom: 1; }
+    #sr-results { height: 1fr; background: $tc-bg; border: round $tc-edge; padding: 0 1;
+                  scrollbar-background: $tc-bg; scrollbar-color: $tc-edge;
+                  scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
+    .sr-item { width: 1fr; height: auto; min-height: 1; padding: 0 1; margin-bottom: 0;
+               background: transparent; color: $tc-text; border: none; content-align: left middle; }
+    .sr-item:hover { background: $tc-accent 20%; color: $tc-accent; }
+    #sr-empty { padding: 1 1; color: $tc-faint; }
+    """
+
+    def __init__(self, entries: list[tuple[int, str, str, str, str]], initial_query: str = ""):
+        super().__init__()
+        self.entries = entries
+        self.initial_query = initial_query
+        self.first_mid: int | None = None
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="sr-card"):
+            yield Static(Text.assemble(("⌕ Search Chat History", f"bold {T['accent']}"),
+                                       ("   Enter jump to top match · Esc close", T["faint"])), id="sr-title")
+            yield Input(value=self.initial_query, placeholder="Filter by message text, @user, or code...", id="sr-input")
+            yield Static("", id="sr-count")
+            yield VerticalScroll(id="sr-results")
+
+    async def on_mount(self):
+        inp = self.query_one("#sr-input", Input)
+        inp.focus()
+        await self._refresh_results(self.initial_query)
+
+    async def _refresh_results(self, query: str):
+        q = query.strip().lower()
+        terms = q.split()
+        matches = []
+        for mid, author, ts_str, scope, snippet in self.entries:
+            hay = f"{author} {scope} {snippet}".lower()
+            if not terms or all(t in hay for t in terms):
+                matches.append((mid, author, ts_str, scope, snippet))
+                if len(matches) >= 40:
+                    break
+        self.first_mid = matches[0][0] if matches else None
+        count_lbl = self.query_one("#sr-count", Static)
+        if not self.entries:
+            count_lbl.update(Text("No messages in history yet", style=T["faint"]))
+        elif q:
+            suffix = "+" if len(matches) == 40 else ""
+            count_lbl.update(Text(f"{len(matches)}{suffix} match{'es' if len(matches) != 1 else ''}", style=T["muted"]))
+        else:
+            count_lbl.update(Text(f"Showing latest {len(matches)} message(s)", style=T["muted"]))
+
+        box = self.query_one("#sr-results", VerticalScroll)
+        await box.remove_children()
+        if not matches:
+            await box.mount(Static(Text("No matching messages found.", style=f"italic {T['faint']}"), id="sr-empty"))
+            return
+        for mid, author, ts_str, scope, snippet in matches:
+            lbl = Text()
+            lbl.append(f"{ts_str} ", style=T["faint"])
+            lbl.append(f"{author}", style=f"bold {color_for(author)}")
+            if scope:
+                lbl.append(f" {scope}", style=T["violet"])
+            lbl.append(f"  {snippet}", style=T["text"])
+            await box.mount(SearchResultButton(lbl, mid, compact=True, flat=True, classes="sr-item"))
+
+    async def on_input_changed(self, event: Input.Changed):
+        if event.input.id == "sr-input":
+            await self._refresh_results(event.value)
+
+    def on_input_submitted(self, event: Input.Submitted):
+        if event.input.id == "sr-input" and self.first_mid is not None:
+            self.dismiss(self.first_mid)
+
+    def on_button_pressed(self, event: Button.Pressed):
+        if isinstance(event.button, SearchResultButton):
+            self.dismiss(event.button.target_mid)
 
     def action_cancel(self):
         self.dismiss(None)
@@ -992,32 +1172,71 @@ class AboutScreen(ModalScreen):
         return t
 
 
+PASTE_LANGS = ["python", "javascript", "typescript", "bash", "json", "rust", "go", "text"]
+
+
 class PasteScreen(ModalScreen):
     BINDINGS = [Binding("escape", "cancel", "Cancel"), Binding("ctrl+s", "send", "Send")]
     CSS = """
     PasteScreen { align: center middle; background: black 70%; }
-    #paste { width: 92; max-width: 96%; height: 26; background: $tc-panel; border: round $tc-accent; padding: 1 2; }
+    #paste { width: 94; max-width: 96%; height: 28; background: $tc-panel; border: round $tc-accent; padding: 1 2; }
     #paste-title { height: 1; margin-bottom: 1; }
-    #code { height: 1fr; background: $tc-bg; color: $tc-text; }
-    #paste-hint { height: 1; margin-top: 1; }
+    #paste-langs { height: auto; margin-bottom: 1; }
+    .pl-btn { min-width: 6; width: auto; height: 1; padding: 0 1; margin-right: 1;
+              background: $tc-bg; color: $tc-muted; border: none; }
+    .pl-btn:hover { background: $tc-accent 22%; color: $tc-accent; }
+    .pl-btn.active { background: $tc-accent; color: $tc-bg; text-style: bold; }
+    #code { height: 1fr; background: $tc-bg; color: $tc-text; border: round $tc-edge; }
+    #code:focus { border: round $tc-accent; }
+    #paste-foot { height: auto; margin-top: 1; align-vertical: middle; }
+    #paste-hint { width: 1fr; height: 1; }
+    .paste-act { min-width: 10; width: auto; height: 1; padding: 0 2; margin-left: 1; border: none; }
+    #paste-send { background: $tc-accent; color: $tc-bg; text-style: bold; }
+    #paste-cancel { background: $tc-bg; color: $tc-muted; }
     """
 
-    def __init__(self, lang):
+    def __init__(self, lang: str = "python"):
         super().__init__()
-        self.lang = lang
+        self.lang = (lang or "text").lower()
+
+    def _title_text(self) -> Text:
+        return Text.assemble(("</> Share a code snippet", f"bold {T['accent']}"),
+                             (f"   language: {self.lang}", T["muted"]))
 
     def compose(self) -> ComposeResult:
+        langs = list(PASTE_LANGS)
+        if self.lang not in langs:
+            langs.insert(0, self.lang)
         with Vertical(id="paste"):
-            yield Static(Text.assemble(("Share a code snippet", f"bold {T['accent']}"),
-                                       (f"   language: {self.lang}", T["muted"])), id="paste-title")
+            yield Static(self._title_text(), id="paste-title")
+            with Horizontal(id="paste-langs"):
+                for l in langs:
+                    cls = "pl-btn active" if l == self.lang else "pl-btn"
+                    yield Button(l, id=f"pl-{l}", compact=True, classes=cls)
             yield TextArea(id="code", show_line_numbers=True)
-            yield Static(Text("Ctrl+S  send to everyone      Esc  cancel", style=T["faint"]), id="paste-hint")
+            with Horizontal(id="paste-foot"):
+                yield Static(Text("Ctrl+S  send to everyone   ·   Esc  cancel", style=T["faint"]), id="paste-hint")
+                yield Button("Send", id="paste-send", compact=True, classes="paste-act")
+                yield Button("Cancel", id="paste-cancel", compact=True, classes="paste-act")
 
     def on_mount(self):
         self.query_one("#code", TextArea).focus()
 
+    def on_button_pressed(self, event: Button.Pressed):
+        bid = event.button.id or ""
+        if bid == "paste-send":
+            self.action_send()
+        elif bid == "paste-cancel":
+            self.action_cancel()
+        elif bid.startswith("pl-"):
+            self.lang = bid[3:]
+            for btn in self.query(".pl-btn"):
+                btn.set_class(btn.id == bid, "active")
+            self.query_one("#paste-title", Static).update(self._title_text())
+            self.query_one("#code", TextArea).focus()
+
     def action_send(self):
-        self.dismiss(self.query_one("#code", TextArea).text)
+        self.dismiss((self.lang, self.query_one("#code", TextArea).text))
 
     def action_cancel(self):
         self.dismiss(None)
@@ -1075,6 +1294,7 @@ Screen { background: $tc-bg; layers: base overlay; }
 .b.file { background: $tc-green 12%; border-left: thick $tc-green; }
 .b.err { background: $tc-red 15%; border-left: thick $tc-red; }
 .b.info { background: $tc-panel; border-left: thick $tc-amber; }
+.b.highlight { background: $tc-amber 26%; border: round $tc-amber; }
 .b.welcome { width: 68; max-width: 94%; background: $tc-panel; border: round $tc-edge; padding: 1 3; }
 .sys { width: 1fr; height: auto; color: $tc-faint; text-align: center; margin-bottom: 1; }
 .divider { width: 1fr; height: auto; color: $tc-amber; text-style: bold; text-align: center; margin-bottom: 1; }
@@ -1088,6 +1308,11 @@ Screen { background: $tc-bg; layers: base overlay; }
 .act-btn:focus { background: transparent; color: $tc-accent; }
 
 #typing { height: 1; padding: 0 3; background: $tc-bg; }
+#jump-bar { display: none; height: 1; padding: 0 3; background: $tc-bg; align-horizontal: right; }
+#jump-bar.show { display: block; }
+#btn-jump-bottom { min-width: 18; width: auto; height: 1; padding: 0 2; border: none;
+                   background: $tc-accent 22%; color: $tc-accent; text-style: bold; }
+#btn-jump-bottom:hover { background: $tc-accent; color: $tc-bg; }
 #composer-wrap { height: auto; background: $tc-panel; border-top: solid $tc-edge; padding: 0 2; }
 #mode { height: 1; padding: 0 1; }
 #reply-bar { display: none; height: 1; background: $tc-bg; border-left: thick $tc-accent;
@@ -1147,8 +1372,11 @@ class ChatApp(App):
     BINDINGS = [
         Binding("f1", "about", "About"),
         Binding("f2", "keys", "Fingerprints"),
+        Binding("ctrl+k", "search_chat", "Search"),
+        Binding("ctrl+t", "theme_picker", "Theme"),
         Binding("ctrl+f", "open_files", "Files"),
         Binding("ctrl+r", "toggle_voice", "Voice"),
+        Binding("ctrl+b", "toggle_sidebar", "Sidebar", show=False),
         Binding("ctrl+l", "clear", "Clear"),
         Binding("escape", "cancel_reply", "Cancel reply", show=False),
         Binding("tab", "complete", "Autocomplete", show=False, priority=True),
@@ -1225,6 +1453,11 @@ class ChatApp(App):
         self._syncing_history = False
         self._history_enc_total = 0
         self._history_enc_ok = 0
+        self.input_history: list[str] = []
+        self._hist_idx: int | None = None
+        self._hist_draft: str = ""
+        self.sidebar_hidden_by_user: bool = False
+        self._unseen_below: int = 0
 
     def _load_hidden_offline(self) -> set[str]:
         try:
@@ -1346,6 +1579,8 @@ class ChatApp(App):
                     yield Static(id="shortcuts")
                 with Vertical(id="main"):
                     yield VerticalScroll(id="chat")
+                    with Horizontal(id="jump-bar"):
+                        yield Button("↓ Jump to latest", id="btn-jump-bottom", compact=True, flat=True)
                     yield Static(id="typing")
                     with Vertical(id="composer-wrap"):
                         yield Static(id="mode")
@@ -1457,7 +1692,8 @@ class ChatApp(App):
         self._section_head(s, "SHORTCUTS")
         for k, v in [("hello", "everyone"), ("@name", "private msg"), (f"{ICONS['attach']} / ^F", "files & folders"),
                      (ICONS["code"], "paste code"), (f"{ICONS['react']} / {ICONS['reply']}", "react / reply"),
-                     ("/theme", "colors"), ("/invite", "invite link"), ("Tab", "autocomplete"), ("F1", "about")]:
+                     ("^K /search", "find msgs"), ("^T /theme", "colors"), ("^B", "toggle sidebar"),
+                     ("/invite", "invite link"), ("Tab", "autocomplete"), ("F1", "about")]:
             pad = " " * max(1, 10 - cell_len(k))
             s.append(f"{k}{pad}", style=T["accent"])
             s.append(f"{v}\n", style=T["muted"])
@@ -1521,6 +1757,28 @@ class ChatApp(App):
             event.stop()
             event.prevent_default()
             self.close_splash()
+            return
+        if len(self.screen_stack) == 1 and self.w_input.has_focus and self.input_history:
+            if event.key == "up":
+                event.stop()
+                event.prevent_default()
+                if self._hist_idx is None:
+                    self._hist_draft = self.w_input.value
+                    self._hist_idx = len(self.input_history) - 1
+                elif self._hist_idx > 0:
+                    self._hist_idx -= 1
+                self.w_input.value = self.input_history[self._hist_idx]
+                self.w_input.cursor_position = len(self.w_input.value)
+            elif event.key == "down" and self._hist_idx is not None:
+                event.stop()
+                event.prevent_default()
+                if self._hist_idx < len(self.input_history) - 1:
+                    self._hist_idx += 1
+                    self.w_input.value = self.input_history[self._hist_idx]
+                else:
+                    self._hist_idx = None
+                    self.w_input.value = self._hist_draft
+                self.w_input.cursor_position = len(self.w_input.value)
 
     # ------------------------------------------------------------ focus (for "new messages" + receipts)
     def on_app_blur(self, event=None):
@@ -1645,8 +1903,18 @@ class ChatApp(App):
                     t.append(f"No user named '{name}' has joined yet", style=T["red"])
         elif value.startswith("/"):
             inp.add_class("mode-cmd")
-            t.append("COMMAND  ", style=f"bold {T['amber']}")
-            t.append("/code /paste /send /react /theme /invite /who /fp /clear /help /quit", style=T["muted"])
+            typed = value.split(maxsplit=1)[0].lower()
+            matches = [(c, d) for c, d in COMMAND_DOCS if c.startswith(typed)]
+            if len(matches) == 1:
+                c, d = matches[0]
+                t.append(f"{c}  ", style=f"bold {T['amber']}")
+                t.append(d, style=T["muted"])
+            elif matches and len(typed) > 1:
+                t.append("COMMAND  ", style=f"bold {T['amber']}")
+                t.append("  ·  ".join(f"{c} ({d})" for c, d in matches[:3]), style=T["muted"])
+            else:
+                t.append("COMMAND  ", style=f"bold {T['amber']}")
+                t.append("/search /theme /paste /code /send /react /invite /who /fp /clear /help /quit", style=T["muted"])
         else:
             t.append("TO EVERYONE  ", style=f"bold {T['accent']}")
             if self.gkey:
@@ -1689,16 +1957,55 @@ class ChatApp(App):
                     pass
         if self.active_voice_btn is not None and self.active_voice_btn.playing:
             self.active_voice_btn.refresh_label()
+        if self._unseen_below and self._near_bottom():
+            self._clear_jump_bar()
+
+    def _near_bottom(self) -> bool:
+        try:
+            return self.w_chat.scroll_y >= max(0.0, self.w_chat.max_scroll_y - 3.0)
+        except Exception:
+            return True
+
+    def _clear_jump_bar(self):
+        self._unseen_below = 0
+        try:
+            self.query_one("#jump-bar").remove_class("show")
+        except NoMatches:
+            pass
+
+    def _show_jump_bar(self):
+        try:
+            bar = self.query_one("#jump-bar")
+            btn = self.query_one("#btn-jump-bottom", Button)
+            n = self._unseen_below
+            btn.label = f"↓ {n} new message{'s' if n != 1 else ''} — jump to latest"
+            bar.add_class("show")
+        except NoMatches:
+            pass
 
     # ------------------------------------------------------------ transcript rendering
     def push(self, spec):
+        was_near_bottom = self._near_bottom()
         self.items.append(spec)
         del self.items[:-400]
         self.render_item(spec)
         for old in list(self.w_chat.children)[:-400]:
             old.remove()
         self.refresh_top()
-        self.call_after_refresh(self.w_chat.scroll_end, animate=False)
+        is_mine = False
+        k = spec.get("k")
+        if k == "chat":
+            is_mine = spec.get("d", {}).get("name") == self.username
+        elif k == "private":
+            is_mine = spec.get("d", {}).get("frm") == self.username
+        elif k in ("file", "voice"):
+            is_mine = spec.get("side") == "right"
+        if was_near_bottom or is_mine or k in ("welcome", "error", "info"):
+            self._clear_jump_bar()
+            self.call_after_refresh(self.w_chat.scroll_end, animate=False)
+        elif k in ("chat", "private", "file", "voice"):
+            self._unseen_below += 1
+            self._show_jump_bar()
 
     def reaction_line(self, mid):
         r = self.reactions.get(mid)
@@ -2684,8 +2991,10 @@ class ChatApp(App):
             self.action_open_files()
         elif bid == "btn-code":
             if self.joined:
-                def on_paste(code):
-                    self.after_paste("python", code)
+                def on_paste(res):
+                    if res:
+                        lang, code = res
+                        self.after_paste(lang, code)
                     if not self.splash_open:
                         self.w_input.focus()
                 self.push_screen(PasteScreen("python"), on_paste)
@@ -2721,6 +3030,11 @@ class ChatApp(App):
             self.action_cancel_reply()
             if not self.splash_open:
                 self.w_input.focus()
+        elif bid == "btn-jump-bottom":
+            self._clear_jump_bar()
+            self.w_chat.scroll_end(animate=False)
+            if not self.splash_open:
+                self.w_input.focus()
 
     async def on_input_submitted(self, event: Input.Submitted):
         val = event.value
@@ -2731,6 +3045,11 @@ class ChatApp(App):
         text = raw_value.strip()
         if not text:
             return
+        self._hist_idx = None
+        self._hist_draft = ""
+        if not self.input_history or self.input_history[-1] != text:
+            self.input_history.append(text)
+            del self.input_history[:-50]
         cmd = text.split(maxsplit=1)[0].lower() if text.startswith("/") else ""
         arg = text[len(cmd):].strip() if cmd else ""
         if cmd == "/quit":
@@ -2739,12 +3058,16 @@ class ChatApp(App):
             self.action_about()
         elif cmd == "/clear":
             self.action_clear()
+        elif cmd in ("/search", "/find"):
+            self.action_search_chat(arg)
         elif cmd == "/theme":
             if arg.lower() in THEMES:
                 self.run_worker(self.apply_theme(arg.lower()), group="theme", exclusive=True)
-            else:
+            elif arg:
                 self.add_info("THEMES", [[(n + ("   (current)" if n == self.theme_name else ""), "accent")] for n in THEMES]
                               + [[("Use:  /theme dracula", "faint")]])
+            else:
+                self.action_theme_picker()
         elif cmd == "/receipts":
             if arg.lower() in ("on", "off"):
                 self.receipts = arg.lower() == "on"
@@ -2769,7 +3092,13 @@ class ChatApp(App):
         elif cmd == "/paste":
             if self.joined:
                 lang = (arg.split()[0] if arg else "text").lower()
-                self.push_screen(PasteScreen(lang), lambda code, lang=lang: self.after_paste(lang, code))
+                def on_paste_cmd(res):
+                    if res:
+                        chosen_lang, code = res
+                        self.after_paste(chosen_lang, code)
+                    if not self.splash_open:
+                        self.w_input.focus()
+                self.push_screen(PasteScreen(lang), on_paste_cmd)
             else:
                 self.add_error("Not connected yet")
         elif not self.joined:
@@ -2882,8 +3211,64 @@ class ChatApp(App):
         except Exception:
             pass
 
+    def action_toggle_sidebar(self):
+        self.sidebar_hidden_by_user = not self.sidebar_hidden_by_user
+        self.query_one("#side").display = (not self.sidebar_hidden_by_user) and (self.size.width >= 90)
+
+    def action_theme_picker(self):
+        def on_pick(name):
+            if name and name in THEMES:
+                self.run_worker(self.apply_theme(name), group="theme", exclusive=True)
+            if not self.splash_open:
+                self.w_input.focus()
+        self.push_screen(ThemePickerScreen(self.theme_name), on_pick)
+
+    def _searchable_entries(self) -> list[tuple[int, str, str, str, str]]:
+        out = []
+        for s in reversed(self.items):
+            k = s.get("k")
+            if k not in ("chat", "private"):
+                continue
+            d = s.get("d", {})
+            mid = d.get("mid")
+            if mid is None or d.get("deleted") or mid not in self.bubbles:
+                continue
+            if k == "chat":
+                text, tag = self.read_group(d)
+                author = d.get("name", "?")
+                scope = ""
+            else:
+                text, tag = self.read_private(d)
+                author = d.get("frm", "?")
+                peer = d.get("to", "?")
+                scope = f"→ {peer} (DM)"
+            if tag == "(locked)":
+                continue
+            out.append((mid, author, hhmm(d), scope, make_snippet(text)))
+        return out
+
+    def jump_to_message(self, mid: int):
+        entry = self.bubbles.get(mid)
+        if not entry:
+            return
+        bub, _ = entry
+        try:
+            self.w_chat.scroll_to_widget(bub, animate=False)
+            bub.add_class("highlight")
+            self.set_timer(1.6, lambda b=bub: b.remove_class("highlight") if b.is_mounted else None)
+        except Exception:
+            pass
+
+    def action_search_chat(self, initial_query: str = ""):
+        def on_jump(mid):
+            if mid is not None:
+                self.jump_to_message(mid)
+            if not self.splash_open:
+                self.w_input.focus()
+        self.push_screen(SearchScreen(self._searchable_entries(), initial_query), on_jump)
+
     def on_resize(self, event):
-        self.query_one("#side").display = event.size.width >= 90
+        self.query_one("#side").display = (not self.sidebar_hidden_by_user) and (event.size.width >= 90)
 
 
 if __name__ == "__main__":
