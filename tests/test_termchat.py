@@ -357,7 +357,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                                 await pilot.pause(0.05)
                             self.assertTrue(any(s.get("k") == "private" for s in app.items))
 
-                        # Relaunch a fresh ChatApp for alice -> restores theme, group msgs, private DMs, keys
+                        # Relaunch a fresh ChatApp for alice -> restores theme, group msgs, private DMs, voice notes, keys
                         app2 = ui_client.ChatApp("127.0.0.1", str(port), "alice", "ci-secret", scheme="ws", verify_ca=False)
                         async with app2.run_test(size=(120, 38)) as pilot2:
                             for _ in range(40):
@@ -367,8 +367,10 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(app2.theme_name, "dracula")
                             self.assertEqual(app2.get_css_variables()["tc-bg"], ui_client.THEMES["dracula"]["bg"])
                             self.assertTrue(any(s.get("k") == "private" for s in app2.items))
+                            self.assertTrue(any(s.get("k") == "voice" for s in app2.items))
                             chat_mids = [s["d"]["mid"] for s in app2.items if s.get("k") == "chat"]
                             self.assertEqual(len(chat_mids), len(set(chat_mids)))
+                            self.assertTrue(Path(tp, "data.db").is_file())
 
                         # Wrong password check_pw & ChatApp exit with BAD_PASSWORD_EXIT
                         async with connect(f"ws://127.0.0.1:{port}") as pws:

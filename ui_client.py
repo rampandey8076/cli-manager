@@ -48,6 +48,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidMessage
 
 from invite import Endpoint, encode_invite, lan_ip, parse_address
+from db import ClientDB
 from voice import fmt_duration, play_audio_blocking, start_playback, start_recording, stop_playback, stop_recording, wav_duration
 
 
@@ -1433,7 +1434,7 @@ class ChatApp(App):
         v.update({f"tc-{k}": val for k, val in T.items() if isinstance(val, str) and val.startswith("#")})
         return v
 
-    def __init__(self, host, port, name, password="", scheme=None, verify_ca=None, path=""):
+    def __init__(self, host, port, name, password="", scheme=None, verify_ca=None, path="", gkey=None):
         super().__init__()
         if scheme is None or verify_ca is None:
             raw_addr = host if "://" in str(host) else (f"{host}:{port}" if port else str(host))
@@ -1458,7 +1459,7 @@ class ChatApp(App):
         self.priv = load_identity(self.username)
         self.pub = b64e(self.priv.public_key().public_bytes(
             serialization.Encoding.Raw, serialization.PublicFormat.Raw))
-        self.gkey = group_key(password) if password else None
+        self.gkey = gkey if gkey is not None else (group_key(password) if password else None)
         self.keys = {}              # every registered user -> public key (from server)
         self.online = set()
         self.conn = "wait"          # wait | ok | bad
@@ -1497,6 +1498,8 @@ class ChatApp(App):
         self._syncing_history = False
         self._history_enc_total = 0
         self._history_enc_ok = 0
+        self._db: ClientDB | None = None
+        self.max_mid = 0
         self.input_history: list[str] = []
         self._hist_idx: int | None = None
         self._hist_draft: str = ""
@@ -1526,9 +1529,15 @@ class ChatApp(App):
         safe = re.sub(r"[^a-z0-9_-]", "_", self.username)
         return IDENTITY_DIR / f"state_{safe}_{h}.json"
 
+    def _get_db(self) -> ClientDB:
+        db_path = self._state_path().with_suffix(".db")
+        if self._db is None or self._db.db_path != db_path:
+            self._db = ClientDB(db_path)
+        return self._db
+
     def _load_local_state(self) -> list[dict]:
         try:
-            d = json.loads(self._state_path().read_text(encoding="utf-8"))
+            d = self._get_db().load_state(legacy_json=self._state_path())
         except Exception:
             return []
         self.keys.update(d.get("keys", {}))
@@ -1572,27 +1581,24 @@ class ChatApp(App):
         self._save_timer = None
         if self._save_dirty:
             self._save_dirty = False
-            self._write_local_state_now()
+            try:
+                self.run_worker(asyncio.to_thread(self._write_local_state_now), group="db", exclusive=True)
+            except Exception:
+                self._write_local_state_now()
 
     def _write_local_state_now(self):
         try:
             IDENTITY_DIR.mkdir(parents=True, exist_ok=True)
             saved_items = [s for s in self.items if s.get("k") in ("chat", "private", "file", "voice")][-300:]
-            payload = {
-                "theme": self.theme_name,
-                "receipts": self.receipts,
-                "keys": self.keys,
-                "reactions": {str(k): v for k, v in self.reactions.items() if v},
-                "seen_by": {str(k): v for k, v in self.seen_by.items()},
-                "items": saved_items,
-            }
-            path = self._state_path()
-            tmp = path.with_suffix(".tmp")
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(json.dumps(payload))
-            os.replace(tmp, path)
-        except OSError:
+            self._get_db().save_state(
+                self.theme_name,
+                self.receipts,
+                dict(self.keys),
+                dict(self.reactions),
+                dict(self.seen_by),
+                saved_items,
+            )
+        except Exception:
             pass
 
     def on_unmount(self):
@@ -1680,18 +1686,26 @@ class ChatApp(App):
                 mid = s["d"].get("mid")
                 if mid is not None:
                     self.seen_ids.add(("c", mid))
+                    self.max_mid = max(self.max_mid, int(mid))
                     self.group_log.append((mid, s["d"].get("name", "")))
             elif k == "private" and isinstance(s.get("d"), dict):
                 mid = s["d"].get("mid")
                 if mid is not None:
                     self.seen_ids.add(("p", mid))
+                    self.max_mid = max(self.max_mid, int(mid))
+            elif k == "voice" and s.get("mid") is not None:
+                self.seen_ids.add(("f", s["mid"]))
+                self.max_mid = max(self.max_mid, int(s["mid"]))
             self.items.append(s)
             self.render_item(s)
         if saved_items:
             self.refresh_top()
             self.call_after_refresh(self.w_chat.scroll_end, animate=False)
-        self.set_timer(0.5, self.min_splash_over)
-        self.set_timer(7.0, self.close_splash)
+            self.min_splash_done = True
+            self.close_splash()
+        else:
+            self.set_timer(0.15, self.min_splash_over)
+            self.set_timer(1.5, self.close_splash)
         self.set_interval(0.8, self.tick)
         self.run_worker(self.listen(), group="listen", exclusive=True)
 
@@ -2375,7 +2389,7 @@ class ChatApp(App):
                     self.render_splash()
                 self.ws = ws
                 await ws.send(json.dumps({"type": "join", "name": self.username, "pub": self.pub,
-                                          "pw_tag": pw_verify_tag(self.gkey)}))
+                                          "pw_tag": pw_verify_tag(self.gkey), "since_mid": self.max_mid}))
                 async for raw in ws:
                     d = json.loads(raw)
                     if not self.joined and d.get("type") == "users":
@@ -2460,6 +2474,7 @@ class ChatApp(App):
                         self._save_local_state()
                     return
                 self.seen_ids.add(("c", mid))
+                self.max_mid = max(self.max_mid, int(mid))
                 self.group_log.append((mid, d["name"]))
             mine = d["name"] == self.username
             self.typing.pop(d["name"], None)
@@ -2482,6 +2497,7 @@ class ChatApp(App):
                 if ("p", mid) in self.seen_ids:
                     return
                 self.seen_ids.add(("p", mid))
+                self.max_mid = max(self.max_mid, int(mid))
             mine = d["frm"] == self.username
             if mine and d.get("queued"):
                 self.notify(f"{d['to']} is offline. Your message is saved and will be delivered later.",
@@ -2582,6 +2598,12 @@ class ChatApp(App):
             self.add_error(d["text"])
 
     def receive_file(self, d):
+        mid = d.get("mid")
+        if mid is not None:
+            if ("f", mid) in self.seen_ids:
+                return
+            self.seen_ids.add(("f", mid))
+            self.max_mid = max(self.max_mid, int(mid))
         sender = d.get("frm", "?")
         try:
             if d.get("to"):
@@ -2631,8 +2653,9 @@ class ChatApp(App):
         if meta.get("kind") == "voice":
             dur = float(meta.get("dur") or wav_duration(dest))
             dur_str = fmt_duration(dur)
-            self.push({"k": "voice", "sub": f"from {sender} {scope}",
+            self.push({"k": "voice", "mid": mid, "sub": f"from {sender} {scope}",
                        "dur": dur_str, "dur_sec": round(dur, 2), "kb": len(data) // 1024 + 1, "path": str(dest)})
+            self._save_local_state()
             self.notify(f"Voice message ({dur_str}) from {sender}", title="Voice message", timeout=5)
             return
         self.push({"k": "file", "title": "FILE RECEIVED", "sub": f"from {sender} {scope}",
@@ -2796,8 +2819,8 @@ class ChatApp(App):
         if not self.joined or not self.ws:
             self.add_error("Not connected")
             return
-        if target and target not in self.online:
-            self.add_error(f"'{target}' is offline. Voice messages can only be sent to people who are online")
+        if target and target not in self.keys:
+            self.add_error(f"Unknown user '{target}'")
             return
         if not target and not self.gkey:
             self.add_error("Set a team password to send voice to everyone, or type @name first")
@@ -2810,7 +2833,7 @@ class ChatApp(App):
         who = f"@{target}" if target else "everyone"
         dur_str = fmt_duration(dur)
         raw = json.dumps({"f": wav_path.name, "kind": "voice", "dur": round(dur, 2)}).encode() + b"\n" + data
-        msg = {"type": "file", "ct": seal_bytes(key, raw)}
+        msg = {"type": "file", "voice": True, "ct": seal_bytes(key, raw)}
         if target:
             msg["to"] = target
         await self.ws.send(json.dumps(msg))
