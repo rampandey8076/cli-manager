@@ -549,6 +549,42 @@ class VoiceAndIconTests(unittest.TestCase):
         self.assertIn("+new", diff_parts[0].plain)
         self.assertIn("-old", diff_parts[0].plain)
 
+    def test_join_app_tui_and_theme(self):
+        async def _run():
+            with tempfile.TemporaryDirectory() as td:
+                old_id = ui_client.IDENTITY_DIR
+                ui_client.IDENTITY_DIR = Path(td)
+                try:
+                    (Path(td) / "theme").write_text("dracula", encoding="utf-8")
+                    app = ui_client.JoinApp(default_addr="127.0.0.1:8765", default_name="", default_pw="")
+                    async with app.run_test(size=(100, 32)) as pilot:
+                        await pilot.pause(0.1)
+                        self.assertEqual(app.theme_name, "dracula")
+                        await pilot.click("#join-submit")
+                        await pilot.pause(0.05)
+                        self.assertTrue(app.query_one("#join-err").has_class("show"))
+                        self.assertIsNone(app.return_value)
+                        app.query_one("#join-name", ui_client.Input).value = "ravi"
+                        app.query_one("#join-pw", ui_client.Input).value = "secret"
+                        await pilot.click("#join-submit")
+                        await pilot.pause(0.1)
+                    self.assertIsInstance(app.return_value, dict)
+                    self.assertEqual(app.return_value["action"], "join")
+                    self.assertEqual(app.return_value["name"], "ravi")
+                    self.assertEqual(app.return_value["password"], "secret")
+                    self.assertEqual(app.return_value["ep"].host, "127.0.0.1")
+
+                    app_host = ui_client.JoinApp()
+                    async with app_host.run_test(size=(100, 32)) as pilot2:
+                        await pilot2.pause(0.1)
+                        await pilot2.click("#join-host")
+                        await pilot2.pause(0.1)
+                    self.assertEqual(app_host.return_value, {"action": "host"})
+                finally:
+                    ui_client.IDENTITY_DIR = old_id
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

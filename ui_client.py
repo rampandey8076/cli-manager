@@ -1530,6 +1530,177 @@ Footer .footer-key--description { color: $tc-muted; background: $tc-panel; }
 """
 
 
+def load_saved_theme() -> str:
+    try:
+        name = (IDENTITY_DIR / "theme").read_text(encoding="utf-8").strip()
+        if name in THEMES:
+            return name
+    except OSError:
+        pass
+    return "midnight"
+
+
+class JoinApp(App):
+    """Minimalist TUI workspace join screen matching the active or default TermChat theme."""
+
+    TITLE = "TermChat"
+    BINDINGS = [
+        Binding("tab", "focus_next", "Next field"),
+        Binding("shift+tab", "focus_previous", "Previous"),
+        Binding("enter", "submit", "Continue"),
+        Binding("escape", "cancel", "Cancel"),
+        Binding("f1", "help", "Help"),
+        Binding("ctrl+q", "cancel", "Quit", show=False),
+    ]
+    CSS = """
+    Screen { background: $tc-bg; }
+    #join-top { dock: top; height: 3; background: $tc-bg; border-bottom: dashed $tc-edge;
+                padding: 0 2; align-vertical: middle; }
+    #join-brand { width: 1fr; height: 1; overflow: hidden; }
+    #join-badge { width: auto; height: 1; color: $tc-muted; }
+    #join-wrap { height: 1fr; align: center middle; padding: 1 2; }
+    #join-outer { width: 68; max-width: 96%; height: auto; }
+    #join-card { width: 1fr; height: auto; background: $tc-panel; border: round $tc-edge;
+                 border-title-color: $tc-accent; padding: 1 3; }
+    #join-intro { height: auto; margin-bottom: 1; }
+    .join-lbl { height: 1; margin-top: 1; color: $tc-text; text-style: bold; }
+    .join-input { width: 1fr; height: 1; background: $tc-bg; color: $tc-accent;
+                  border: none; padding: 0 1; }
+    .join-input:focus { background: $tc-accent 18%; color: $tc-text; text-style: bold; }
+    .join-hint { height: 1; color: $tc-faint; margin-bottom: 0; }
+    #join-err { display: none; height: auto; margin-top: 1; padding: 0 1;
+                background: $tc-red 16%; color: $tc-red; }
+    #join-err.show { display: block; }
+    #join-actions { height: auto; margin-top: 2; align-vertical: middle; }
+    #join-submit { min-width: 20; width: auto; height: 1; padding: 0 2; margin-right: 2;
+                   background: $tc-accent; color: $tc-bg; border: none; text-style: bold; }
+    #join-submit:hover { background: $tc-accent 80%; }
+    #join-host { min-width: 20; width: auto; height: 1; padding: 0 1;
+                 background: transparent; color: $tc-text; border: none; }
+    #join-host:hover { background: $tc-bg; color: $tc-accent; }
+    #join-note { height: 1; margin-top: 1; padding-left: 1; color: $tc-faint; }
+    Footer { background: $tc-bg; border-top: dashed $tc-edge; }
+    Footer .footer-key--key { color: $tc-text; background: $tc-bg; text-style: bold; }
+    Footer .footer-key--description { color: $tc-muted; background: $tc-bg; }
+    """
+
+    def get_css_variables(self):
+        v = super().get_css_variables()
+        v.update({f"tc-{k}": val for k, val in T.items() if isinstance(val, str) and val.startswith("#")})
+        return v
+
+    def __init__(self, default_addr: str = "", default_name: str = "", default_pw: str = "",
+                 error: str = "", focus_field: str = "", default_no_tls: bool = False):
+        super().__init__()
+        self.theme_name = load_saved_theme()
+        T.clear()
+        T.update(THEMES[self.theme_name])
+        self.default_addr = default_addr
+        self.default_name = default_name
+        self.default_pw = default_pw
+        self.initial_error = error
+        self.focus_field = focus_field
+        self.default_no_tls = default_no_tls
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="join-top"):
+            yield Static(Text.assemble(("TERMCHAT", f"bold {T['accent']}"),
+                                       ("   / private team chat, in your terminal", T["muted"])),
+                         id="join-brand")
+            yield Static(Text("JOIN WORKSPACE", style=T["muted"]), id="join-badge")
+        with VerticalScroll(id="join-wrap"):
+            with Vertical(id="join-outer"):
+                card = Vertical(id="join-card")
+                card.border_title = "Connect to your team"
+                with card:
+                    yield Static(Text.assemble(
+                        ("Your team, code and conversations. One terminal.\n", T["text"]),
+                        ("No account required. Bring an invite from your host.", T["muted"]),
+                    ), id="join-intro")
+                    yield Static(Text.assemble(("1  ", T["muted"]), ("Invite code or server address", f"bold {T['text']}")),
+                                 classes="join-lbl")
+                    yield Input(value=self.default_addr, placeholder="7K2M-9QXA-4VB or wss://... or localhost",
+                                id="join-addr", classes="join-input")
+                    yield Static("Accepts an invite, wss:// URL or local address.", classes="join-hint")
+                    yield Static(Text.assemble(("2  ", T["muted"]), ("Display name", f"bold {T['text']}")),
+                                 classes="join-lbl")
+                    yield Input(value=self.default_name, placeholder="e.g. ravi",
+                                id="join-name", classes="join-input")
+                    yield Static("This is how your teammates will see you.", classes="join-hint")
+                    yield Static(Text.assemble(("3  ", T["muted"]), ("Team password", f"bold {T['text']}")),
+                                 classes="join-lbl")
+                    yield Input(value=self.default_pw, password=True, placeholder="Enter team password (or leave blank)",
+                                id="join-pw", classes="join-input")
+                    yield Static("Used to encrypt your group conversations.", classes="join-hint")
+                    yield Static("", id="join-err")
+                    with Horizontal(id="join-actions"):
+                        yield Button("[ Join workspace ]", id="join-submit", compact=True)
+                        yield Button("[ Host a workspace ]", id="join-host", compact=True)
+                yield Static("Server and name are remembered. Passwords are not.", id="join-note")
+        yield Footer()
+
+    def on_mount(self):
+        if self.initial_error:
+            self._show_error(self.initial_error)
+        target = "#join-addr"
+        if self.focus_field == "pw":
+            target = "#join-pw"
+        elif self.focus_field == "name":
+            target = "#join-name"
+        elif self.default_addr and not self.default_name:
+            target = "#join-name"
+        elif self.default_addr and self.default_name and not self.default_pw:
+            target = "#join-pw"
+        inp = self.query_one(target, Input)
+        inp.focus()
+        inp.cursor_position = len(inp.value)
+
+    def _show_error(self, msg: str):
+        err = self.query_one("#join-err", Static)
+        err.update(Text(f"✖ {msg}", style=f"bold {T['red']}"))
+        err.add_class("show")
+
+    def on_input_submitted(self, event: Input.Submitted):
+        if event.input.id == "join-addr":
+            self.query_one("#join-name", Input).focus()
+        elif event.input.id == "join-name":
+            self.query_one("#join-pw", Input).focus()
+        elif event.input.id == "join-pw":
+            self.action_submit()
+
+    def on_button_pressed(self, event: Button.Pressed):
+        if event.button.id == "join-submit":
+            self.action_submit()
+        elif event.button.id == "join-host":
+            self.exit({"action": "host"})
+
+    def action_submit(self):
+        addr = self.query_one("#join-addr", Input).value.strip()
+        name = self.query_one("#join-name", Input).value.strip()
+        pw = self.query_one("#join-pw", Input).value
+        if not addr:
+            self._show_error("Please enter an invite code or server address.")
+            self.query_one("#join-addr", Input).focus()
+            return
+        try:
+            ep = parse_address(addr, default_no_tls=self.default_no_tls)
+        except ValueError as e:
+            self._show_error(f"Invalid address ({e}). Try a wss:// URL, invite code, or ip:port.")
+            self.query_one("#join-addr", Input).focus()
+            return
+        if not name or " " in name:
+            self._show_error("Display name is required and cannot contain spaces.")
+            self.query_one("#join-name", Input).focus()
+            return
+        self.exit({"action": "join", "ep": ep, "name": name, "password": pw})
+
+    def action_cancel(self):
+        self.exit(None)
+
+    def action_help(self):
+        self.push_screen(AboutScreen())
+
+
 class ChatApp(App):
     TITLE = "TermChat"
     CSS = CSS
