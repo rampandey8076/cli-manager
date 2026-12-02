@@ -188,6 +188,31 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                             await app.submit_text("/theme dracula")
                             await pilot.pause(0.15)
                             self.assertEqual(app.theme_name, "dracula")
+
+                            # Bob disconnects -> appears inside collapsible #btn-offline
+                            await bws.close()
+                            for _ in range(30):
+                                if "bob" not in app.online and "bob" in app.keys:
+                                    break
+                                await pilot.pause(0.1)
+                            self.assertTrue(app.query_one("#btn-offline").display)
+                            self.assertFalse(app.query_one("#offline-box").display)
+
+                            # Expand offline list and hide bob locally (keeps bob in app.keys for offline DMs)
+                            await pilot.click("#btn-offline")
+                            await pilot.pause(0.1)
+                            self.assertTrue(app.query_one("#offline-box").display)
+                            hide_btns = [b for b in app.query(ui_client.OfflineActionButton) if b.op == "hide"]
+                            self.assertEqual([b.target for b in hide_btns], ["bob"])
+                            await pilot.click(hide_btns[0])
+                            await pilot.pause(0.1)
+                            self.assertIn("bob", app.keys)
+                            self.assertIn("bob", app.hidden_offline)
+                            unhide_btns = [b for b in app.query(ui_client.OfflineActionButton) if b.op == "unhide"]
+                            self.assertEqual(len(unhide_btns), 1)
+                            await pilot.click(unhide_btns[0])
+                            await pilot.pause(0.1)
+                            self.assertNotIn("bob", app.hidden_offline)
                 finally:
                     srv.cancel()
                     await asyncio.gather(srv, return_exceptions=True)

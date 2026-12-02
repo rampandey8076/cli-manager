@@ -395,6 +395,15 @@ class MsgButton(Button):
         self.msg_peer = peer
 
 
+class OfflineActionButton(Button):
+    """Button inside the collapsible offline roster (DM, remove one, or clear all)."""
+
+    def __init__(self, label: str, op: str, target: str = "", classes: str = "", tooltip: str | None = None):
+        super().__init__(label, compact=True, flat=True, classes=classes, tooltip=tooltip)
+        self.op = op
+        self.target = target
+
+
 class MessageBox(Vertical):
     """Interactive rounded chat card with inline header actions (☺ / ↩) and message body."""
 
@@ -735,7 +744,20 @@ Screen { background: $tc-bg; layers: base overlay; }
         scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
 #people, #security, #shortcuts { height: auto; padding: 0; margin-bottom: 1; background: transparent; }
 #people { link-style: none; link-style-hover: bold; link-color: $tc-muted; link-color-hover: $tc-accent;
-          link-background: transparent; link-background-hover: $tc-accent 15%; }
+          link-background: transparent; link-background-hover: $tc-accent 15%; margin-bottom: 0; }
+#btn-offline { display: none; min-width: 0; width: 1fr; height: 1; padding: 0; margin-top: 0; margin-bottom: 1;
+               background: transparent; color: $tc-faint; border: none; content-align: left middle; }
+#btn-offline:hover { color: $tc-accent; background: $tc-bg 40%; }
+#offline-box { display: none; height: auto; padding-left: 1; margin-bottom: 1; }
+.off-row { height: 1; width: 1fr; align-vertical: middle; }
+.off-dm { min-width: 0; width: 1fr; height: 1; padding: 0; background: transparent; color: $tc-muted;
+          border: none; content-align: left middle; }
+.off-dm:hover { color: $tc-accent; }
+.off-del { min-width: 3; width: auto; height: 1; padding: 0 1; background: transparent; color: $tc-faint; border: none; }
+.off-del:hover { color: $tc-red; background: $tc-red 18%; }
+.off-clear { min-width: 0; width: 1fr; height: 1; padding: 0; margin-top: 1; background: $tc-red 12%;
+             color: $tc-red; border: none; content-align: center middle; }
+.off-clear:hover { background: $tc-red 26%; text-style: bold; }
 #main { width: 1fr; padding: 0; background: $tc-bg; }
 
 #chat { height: 1fr; border: none; background: $tc-bg; padding: 1 3 0 3;
@@ -868,8 +890,28 @@ class ChatApp(App):
         self.blurred, self.unread, self.divider_shown = False, 0, False
         self.receipts, self.pending_seen = True, []
         self.reply_to = None
+        self.show_offline = False
+        self.hidden_offline = self._load_hidden_offline()
         self.public_url = self.ws_url if self.verify_ca else None
         self.theme_name = "midnight"
+
+    def _load_hidden_offline(self) -> set[str]:
+        try:
+            data = json.loads((IDENTITY_DIR / "hidden_offline.json").read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return {str(x).lower() for x in data}
+        except Exception:
+            pass
+        return set()
+
+    def _save_hidden_offline(self):
+        try:
+            IDENTITY_DIR.mkdir(parents=True, exist_ok=True)
+            (IDENTITY_DIR / "hidden_offline.json").write_text(
+                json.dumps(sorted(self.hidden_offline)), encoding="utf-8"
+            )
+        except OSError:
+            pass
 
     # ------------------------------------------------------------ layout
     def compose(self) -> ComposeResult:
@@ -883,6 +925,8 @@ class ChatApp(App):
             with Horizontal(id="body"):
                 with VerticalScroll(id="side"):
                     yield Static(id="people")
+                    yield Button("", id="btn-offline", compact=True, flat=True)
+                    yield Vertical(id="offline-box")
                     yield Static(id="security")
                     yield Static(id="shortcuts")
                 with Vertical(id="main"):
@@ -909,6 +953,8 @@ class ChatApp(App):
     def on_mount(self):
         self.w_chat = self.query_one("#chat", VerticalScroll)
         self.w_people = self.query_one("#people", Static)
+        self.w_offline_btn = self.query_one("#btn-offline", Button)
+        self.w_offline_box = self.query_one("#offline-box", Vertical)
         self.w_security = self.query_one("#security", Static)
         self.w_mode = self.query_one("#mode", Static)
         self.w_typing = self.query_one("#typing", Static)
@@ -1078,8 +1124,10 @@ class ChatApp(App):
         t = Text()
         self._section_head(t, "TEAM")
         on = sorted(self.online)
-        off = sorted(set(self.keys) - self.online)
-        if not on and not off:
+        all_off = sorted(set(self.keys) - self.online)
+        off = [u for u in all_off if u not in self.hidden_offline]
+        hidden_count = len(all_off) - len(off)
+        if not on and not all_off:
             t.append("waiting for server...", style=T["faint"])
         for u in on:
             t.append("● ", style=T["green"])
@@ -1090,17 +1138,41 @@ class ChatApp(App):
                 t.append(u, style=Style(color=color_for(u), bold=True, underline=False,
                                         meta={"@click": f"app.dm_user({u!r})"}))
             t.append("\n")
-        if off:
-            t.append("\n" if on else "")
-            t.append("offline\n", style=f"bold {T['faint']}")
-            for u in off:
-                t.append("○ ", style=T["faint"])
-                t.append(u + "\n", style=Style(color=T["faint"], underline=False,
-                                               meta={"@click": f"app.dm_user({u!r})"}))
-        if len(self.keys) > 1:
-            t.append("\nclick a name to DM", style=f"italic {T['faint']}")
+        if len(on) > 1:
+            t.append("click a name to DM\n", style=f"italic {T['faint']}")
         t.rstrip()
         self.w_people.update(t)
+
+        if all_off:
+            arrow = "▾" if self.show_offline else "▸"
+            suffix = f" · {hidden_count} hidden" if hidden_count else ""
+            self.w_offline_btn.label = f"{arrow} offline ({len(off)}{suffix})"
+            self.w_offline_btn.display = True
+        else:
+            self.show_offline = False
+            self.w_offline_btn.display = False
+
+        self.w_offline_box.display = bool(all_off) and self.show_offline
+        self.w_offline_box.remove_children()
+        if all_off and self.show_offline:
+            for u in off:
+                self.w_offline_box.mount(
+                    Horizontal(
+                        OfflineActionButton(f"○ {u}", "dm", u, classes="off-dm", tooltip=f"Message @{u} (delivered when online)"),
+                        OfflineActionButton(ICONS["close"], "hide", u, classes="off-del", tooltip=f"Hide {u} from sidebar"),
+                        classes="off-row",
+                    )
+                )
+            if len(off) > 1:
+                self.w_offline_box.mount(
+                    OfflineActionButton("Hide all offline", "hide_all", classes="off-clear",
+                                        tooltip="Hide all offline users from your sidebar")
+                )
+            if hidden_count:
+                self.w_offline_box.mount(
+                    OfflineActionButton(f"Show hidden ({hidden_count})", "unhide", classes="off-dm",
+                                        tooltip="Restore hidden offline users to your sidebar")
+                )
 
     def update_mode(self, value):
         inp = self.w_input
@@ -1787,7 +1859,27 @@ class ChatApp(App):
             elif btn.action_kind == "reply":
                 self.start_reply(btn.msg_mid, btn.msg_author, btn.msg_snippet, btn.msg_peer)
             return
+        if isinstance(btn, OfflineActionButton):
+            if btn.op == "dm":
+                self.action_dm_user(btn.target)
+            elif btn.op == "hide":
+                self.hidden_offline.add(btn.target)
+                self._save_hidden_offline()
+                self.render_people()
+            elif btn.op == "hide_all":
+                self.hidden_offline.update(set(self.keys) - self.online)
+                self._save_hidden_offline()
+                self.render_people()
+            elif btn.op == "unhide":
+                self.hidden_offline.clear()
+                self._save_hidden_offline()
+                self.render_people()
+            return
         bid = btn.id
+        if bid == "btn-offline":
+            self.show_offline = not self.show_offline
+            self.render_people()
+            return
         if bid == "btn-attach":
             self.action_open_files()
         elif bid == "btn-code":

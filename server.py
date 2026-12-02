@@ -45,7 +45,7 @@ STATE = {"next": 1}
 PUBLIC_URL = {"url": None}
 MAX_LEN = 8000
 MAX_FILE = 4_000_000
-MAX_HISTORY = 50
+MAX_HISTORY = 200
 MAX_INBOX = 200
 
 
@@ -273,6 +273,23 @@ async def handler(ws):
 
             elif kind == "users":
                 await ws.send(users_msg())
+
+            elif kind == "remove_offline":                 # remove offline user(s) from saved roster
+                changed = False
+                if data.get("all"):
+                    for u in [k for k in list(KEYS) if not find_user(k)]:
+                        KEYS.pop(u, None)
+                        INBOX.pop(u, None)
+                        changed = True
+                else:
+                    target = str(data.get("name", "")).strip().lower()
+                    if target in KEYS and not find_user(target):
+                        KEYS.pop(target, None)
+                        INBOX.pop(target, None)
+                        changed = True
+                if changed:
+                    save()
+                    broadcast(CLIENTS.keys(), users_msg())
     except (ConnectionClosed, json.JSONDecodeError):
         pass
     finally:
