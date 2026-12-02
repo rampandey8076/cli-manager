@@ -40,7 +40,7 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.css.query import NoMatches
-from textual.containers import Container, Horizontal, Vertical, VerticalScroll
+from textual.containers import Container, Horizontal, HorizontalScroll, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.suggester import Suggester
 from textual.widgets import Button, DirectoryTree, Footer, Input, Static, TextArea, Tree
@@ -623,7 +623,8 @@ class EditScreen(ModalScreen):
 
 class ConfirmDeleteScreen(ModalScreen):
     """Confirmation dialog before deleting a message for everyone."""
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS = [Binding("escape", "cancel", "Cancel"), Binding("n", "cancel", "Cancel"),
+                Binding("y", "confirm", "Delete")]
     CSS = """
     ConfirmDeleteScreen { align: center middle; background: black 70%; }
     #del-card { width: 56; max-width: 92%; height: auto; background: $tc-panel;
@@ -645,14 +646,20 @@ class ConfirmDeleteScreen(ModalScreen):
             t.append("Delete message for everyone?\n", style=f"bold {T['red']}")
             if self.snippet:
                 t.append(f"“{self.snippet}”\n", style=T["muted"])
-            t.append("This removes the message for all teammates.", style=T["faint"])
+            t.append("This removes the message for all teammates.  (y delete · n/Esc cancel)", style=T["faint"])
             yield Static(t, id="del-body")
             with Horizontal(id="del-actions"):
                 yield Button("Delete for everyone", id="del-yes", compact=True, classes="del-btn")
                 yield Button("Cancel", id="del-no", compact=True, classes="del-btn")
 
+    def on_mount(self):
+        self.query_one("#del-no", Button).focus()
+
     def on_button_pressed(self, event: Button.Pressed):
         self.dismiss(event.button.id == "del-yes")
+
+    def action_confirm(self):
+        self.dismiss(True)
 
     def action_cancel(self):
         self.dismiss(False)
@@ -785,6 +792,9 @@ class EmojiSendScreen(ModalScreen):
                  border: round $tc-accent; padding: 1 2; }
     #react-title { height: 1; }
     #react-preview { height: 1; margin-bottom: 1; }
+    #react-grid { height: auto; max-height: 18;
+                  scrollbar-background: $tc-panel; scrollbar-color: $tc-edge;
+                  scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
     .react-row { height: auto; align-horizontal: center; margin-bottom: 1; }
     .react-pick { min-width: 15; width: 1fr; height: 1; padding: 0 1; margin: 0 1;
                   background: $tc-bg; color: $tc-text; border: none; content-align: left middle; }
@@ -800,10 +810,11 @@ class EmojiSendScreen(ModalScreen):
         with Vertical(id="react-box"):
             yield Static(Text("Send Icon / Emoji", style=f"bold {T['accent']}"), id="react-title")
             yield Static(Text("Click any icon to insert into your message   ·   Esc close", style=T["muted"]), id="react-preview")
-            for row in range(0, len(SEND_EMOJIS), 4):
-                with Horizontal(classes="react-row"):
-                    for idx, (em, lbl) in enumerate(SEND_EMOJIS[row:row + 4], start=row):
-                        yield Button(f"{em} {lbl}", id=f"em-{row}-{idx}", compact=True, classes="react-pick")
+            with VerticalScroll(id="react-grid"):
+                for row in range(0, len(SEND_EMOJIS), 4):
+                    with Horizontal(classes="react-row"):
+                        for idx, (em, lbl) in enumerate(SEND_EMOJIS[row:row + 4], start=row):
+                            yield Button(f"{em} {lbl}", id=f"em-{row}-{idx}", compact=True, classes="react-pick")
             with Horizontal(id="react-foot"):
                 yield Button("Close", id="em-cancel", compact=True)
 
@@ -866,6 +877,18 @@ class ThemePickerScreen(ModalScreen):
             self.dismiss(None)
         elif bid.startswith("th-"):
             self.dismiss(bid[3:])
+
+    def on_key(self, event):
+        if event.key in ("up", "down"):
+            btns = list(self.query(".th-btn"))
+            if not btns:
+                return
+            focused = self.focused
+            idx = btns.index(focused) if focused in btns else 0
+            nxt = (idx - 1) % len(btns) if event.key == "up" else (idx + 1) % len(btns)
+            btns[nxt].focus()
+            event.stop()
+            event.prevent_default()
 
     def action_cancel(self):
         self.dismiss(None)
@@ -965,6 +988,26 @@ class SearchScreen(ModalScreen):
         if isinstance(event.button, SearchResultButton):
             self.dismiss(event.button.target_mid)
 
+    def on_key(self, event):
+        if event.key not in ("up", "down"):
+            return
+        items = list(self.query(".sr-item"))
+        if not items:
+            return
+        inp = self.query_one("#sr-input", Input)
+        if self.focused is inp and event.key == "down":
+            items[0].focus()
+            event.stop()
+            event.prevent_default()
+        elif isinstance(self.focused, SearchResultButton) and self.focused in items:
+            idx = items.index(self.focused)
+            if event.key == "up":
+                (inp if idx == 0 else items[idx - 1]).focus()
+            elif idx < len(items) - 1:
+                items[idx + 1].focus()
+            event.stop()
+            event.prevent_default()
+
     def action_cancel(self):
         self.dismiss(None)
 
@@ -988,7 +1031,7 @@ class FilePickerScreen(ModalScreen):
     #fs-tree { height: 1fr; background: $tc-bg; border: round $tc-edge; padding: 0 1;
                scrollbar-background: $tc-bg; scrollbar-color: $tc-edge;
                scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
-    #fp-sel { height: 2; margin-top: 1; padding: 0 1; background: $tc-bg; color: $tc-text; }
+    #fp-sel { height: auto; min-height: 1; max-height: 3; margin-top: 1; padding: 0 1; background: $tc-bg; color: $tc-text; }
     #fp-actions { height: auto; margin-top: 1; align-horizontal: right; }
     .fp-act { min-width: 10; width: auto; height: 1; padding: 0 2; margin-left: 1; border: none; }
     #fp-send { background: $tc-accent; color: $tc-bg; text-style: bold; }
@@ -1152,18 +1195,19 @@ class AboutScreen(ModalScreen):
         p(f"  ◆ Click {ICONS['attach']} (or press Ctrl+F) to open the File & Folder Manager and send files or zipped folders.")
         p("  ◆ /code file.py or </> button shares code with syntax highlighting.")
         p("  ◆ Offline? Private messages wait on the server, still encrypted, until the person returns.")
-        p("  ◆ Auto-reconnect, typing indicators, mentions (hey @ekta), reactions, read receipts, 5 themes.")
-        h("COMMANDS")
+        p("  ◆ Auto-reconnect, typing indicators, voice notes (Ctrl+R), search (Ctrl+K), 7 themes (Ctrl+T).")
+        h("COMMANDS & SHORTCUTS")
         for k, v in [("hello team", "message everyone  (hey @ekta = mention)"),
-                     ("@ekta hi", "private message (Tab or click a name in PEOPLE)"),
-                     ("/code f.py", "share a code file  |  /paste = write a snippet"),
+                     ("@ekta hi", "private message (Tab or click a name in TEAM)"),
+                     ("/search / ^K", "search chat history and jump to any message"),
+                     ("/theme / ^T", "open theme picker (or /theme dracula)"),
+                     ("/code f.py", "share a code file  |  /paste = multi-line snippet"),
                      ("/send path", "share a file or folder (2 MB)  |  /send @ekta path = private"),
-                     ("/react up", "react to the latest message (or click ☺ React on a message)"),
-                     ("/theme name", "vscode github midnight dracula nord matrix light"),
+                     ("/react up", "react to the latest message (or click ☺ on a message)"),
                      ("/invite", "show the invite code or wss:// URL for this server"),
                      ("/receipts off", "stop sending read receipts"),
-                     ("/who  /fp", "who is online  |  key fingerprints"),
-                     ("/clear  /quit", "clear the screen  |  leave")]:
+                     ("/who  /fp", "who is online  |  key fingerprints (F2)"),
+                     ("^B  ^L  ^Q", "toggle sidebar  |  clear chat  |  quit")]:
             t.append(f"  {k:<14}", style=f"bold {T['accent']}")
             t.append(v + "\n", style=T["muted"])
         h("BUILT BY")
@@ -1181,7 +1225,7 @@ class PasteScreen(ModalScreen):
     PasteScreen { align: center middle; background: black 70%; }
     #paste { width: 94; max-width: 96%; height: 28; background: $tc-panel; border: round $tc-accent; padding: 1 2; }
     #paste-title { height: 1; margin-bottom: 1; }
-    #paste-langs { height: auto; margin-bottom: 1; }
+    #paste-langs { height: 1; margin-bottom: 1; scrollbar-size-horizontal: 0; }
     .pl-btn { min-width: 6; width: auto; height: 1; padding: 0 1; margin-right: 1;
               background: $tc-bg; color: $tc-muted; border: none; }
     .pl-btn:hover { background: $tc-accent 22%; color: $tc-accent; }
@@ -1209,7 +1253,7 @@ class PasteScreen(ModalScreen):
             langs.insert(0, self.lang)
         with Vertical(id="paste"):
             yield Static(self._title_text(), id="paste-title")
-            with Horizontal(id="paste-langs"):
+            with HorizontalScroll(id="paste-langs"):
                 for l in langs:
                     cls = "pl-btn active" if l == self.lang else "pl-btn"
                     yield Button(l, id=f"pl-{l}", compact=True, classes=cls)
@@ -1247,7 +1291,7 @@ Screen { background: $tc-bg; layers: base overlay; }
 #root { layer: base; height: 100%; }
 
 #topbar { dock: top; height: 3; background: $tc-panel; border-bottom: solid $tc-edge; padding: 0 2; align-vertical: middle; }
-#brand { width: 1fr; height: 1; }
+#brand { width: 1fr; height: 1; overflow: hidden; }
 .pill { height: 1; width: auto; padding: 0 1; margin-left: 1; text-style: bold; }
 .pill.ok { background: $tc-green 18%; color: $tc-green; }
 .pill.bad { background: $tc-red 20%; color: $tc-red; }
@@ -1294,13 +1338,13 @@ Screen { background: $tc-bg; layers: base overlay; }
 .b.file { background: $tc-green 12%; border-left: thick $tc-green; }
 .b.err { background: $tc-red 15%; border-left: thick $tc-red; }
 .b.info { background: $tc-panel; border-left: thick $tc-amber; }
-.b.highlight { background: $tc-amber 26%; border: round $tc-amber; }
+.b.highlight { background: $tc-amber 30%; border-left: thick $tc-amber; border-right: thick $tc-amber; }
 .b.welcome { width: 68; max-width: 94%; background: $tc-panel; border: round $tc-edge; padding: 1 3; }
 .sys { width: 1fr; height: auto; color: $tc-faint; text-align: center; margin-bottom: 1; }
 .divider { width: 1fr; height: auto; color: $tc-amber; text-style: bold; text-align: center; margin-bottom: 1; }
 
 .msg-head { width: auto; height: 1; margin-bottom: 0; align-vertical: middle; }
-.msg-meta { width: auto; height: 1; margin-right: 2; }
+.msg-meta { width: auto; height: 1; margin-right: 1; }
 .msg-body { width: auto; height: auto; }
 .act-btn { min-width: 3; width: auto; height: 1; padding: 0 1; margin-left: 0;
            background: transparent; color: $tc-faint; border: none; }
@@ -2217,8 +2261,11 @@ class ChatApp(App):
         self.push({"k": "info", "title": title, "lines": lines})
 
     async def rebuild_chat(self):
+        if self.active_voice_btn is not None:
+            self._pause_voice_btn(self.active_voice_btn)
         await self.w_chat.remove_children()
         self.bubbles.clear()
+        self._clear_jump_bar()
         for s in self.items:
             self.render_item(s)
         self.call_after_refresh(self.w_chat.scroll_end, animate=False)
@@ -3198,9 +3245,12 @@ class ChatApp(App):
         self.push_screen(FilePickerScreen(Path.cwd(), sorted(self.online), self.username, bool(self.gkey)), on_pick)
 
     def action_clear(self):
+        if self.active_voice_btn is not None:
+            self._pause_voice_btn(self.active_voice_btn)
         self.items.clear()
         self.bubbles.clear()
         self.group_log.clear()
+        self._clear_jump_bar()
         self.w_chat.remove_children()
         self.refresh_top()
         self._save_local_state(immediate=True)
