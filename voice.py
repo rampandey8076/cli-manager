@@ -194,16 +194,27 @@ def _win_mci_record(out_path: Path):
     winmm = ctypes.windll.winmm
 
     def mci(cmd: str) -> int:
-        return winmm.mciSendStringW(cmd, None, 0, None)
+        return int(winmm.mciSendStringW(cmd, None, 0, None))
 
-    mci("open new Type waveaudio Alias termchat_rec")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if mci("open new Type waveaudio Alias termchat_rec") != 0:
+        return
     mci("set termchat_rec time format ms")
+    mci("set termchat_rec bitspersample 16")
     mci("set termchat_rec channels 1")
     mci("set termchat_rec samplespersec 16000")
-    mci("set termchat_rec bitspersample 16")
-    mci("record termchat_rec")
+    mci("set termchat_rec alignment 2")
+    mci("set termchat_rec bytespersec 32000")
+    if mci("record termchat_rec") != 0:
+        # Some Windows audio drivers reject custom waveformat parameters; fall back to default format
+        mci("close termchat_rec")
+        if mci("open new Type waveaudio Alias termchat_rec") != 0:
+            return
+        if mci("record termchat_rec") != 0:
+            mci("close termchat_rec")
+            return
     try:
-        sys.stdin.read()
+        sys.stdin.readline()
     except Exception:
         pass
     mci("stop termchat_rec")
