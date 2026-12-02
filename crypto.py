@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import ssl
 from pathlib import Path
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -118,3 +119,17 @@ def server_fingerprint(ws) -> str | None:
     obj = tr.get_extra_info("ssl_object") if tr else None
     der = obj.getpeercert(binary_form=True) if obj else None
     return hashlib.sha256(der).hexdigest() if der else None
+
+
+def make_ca_ssl_context() -> ssl.SSLContext:
+    """Create a CA-verified TLS context using certifi when available (fixes macOS Homebrew/Python.org SSL)."""
+    if os.environ.get("TERMCHAT_INSECURE_TLS") == "1":
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()

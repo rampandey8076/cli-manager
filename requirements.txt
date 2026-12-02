@@ -1,3 +1,4 @@
 websockets>=13.0
 textual>=0.80
 cryptography>=42.0
+certifi>=2024.0

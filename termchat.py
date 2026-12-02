@@ -73,13 +73,13 @@ def _check_server_password(ep, password: str):
     """Fetch per-server salt via hello->challenge, compute gkey, and check pw_tag. Returns (ok_or_None, gkey)."""
     import ssl
     from websockets.asyncio.client import connect
-    from crypto import group_key, pw_verify_tag
+    from crypto import group_key, make_ca_ssl_context, pw_verify_tag
 
     async def _probe():
         kw = {}
         if ep.scheme == "wss":
             if ep.verify_ca:
-                kw["ssl"] = ssl.create_default_context()
+                kw["ssl"] = make_ca_ssl_context()
             else:
                 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
                 ctx.check_hostname = False

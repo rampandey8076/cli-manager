@@ -56,6 +56,7 @@ from crypto import (
     fingerprint,
     group_key,
     load_identity,
+    make_ca_ssl_context,
     make_dh_proof,
     pin_check,
     pw_verify_tag,
@@ -2570,7 +2571,7 @@ class ChatApp(App):
         kw = {}
         if self.scheme == "wss":
             if self.verify_ca:
-                kw["ssl"] = ssl.create_default_context()
+                kw["ssl"] = make_ca_ssl_context()
             else:
                 ctx = ssl.create_default_context()
                 ctx.check_hostname = False
