@@ -1708,6 +1708,11 @@ class ChatApp(App):
         self.render_item(self.items[0])
         for s in saved_items:
             k = s.get("k")
+            if k == "private" and isinstance(s.get("d"), dict) and "frm" not in s["d"]:
+                if s["d"].get("type") == "chat" and "name" in s["d"]:
+                    s["k"] = k = "chat"
+                else:
+                    continue
             if k == "chat" and isinstance(s.get("d"), dict):
                 mid = s["d"].get("mid")
                 if mid is not None:
@@ -2494,7 +2499,7 @@ class ChatApp(App):
                 seen_key = ("c", mid, d.get("ts") or 0)
                 if seen_key in self.seen_ids:
                     entry = self.bubbles.get(mid)
-                    if entry and d != entry[1]["d"]:
+                    if entry and entry[1].get("k") == "chat" and d != entry[1]["d"]:
                         entry[1]["d"].clear()
                         entry[1]["d"].update(d)
                         self.refresh_bubble(mid)

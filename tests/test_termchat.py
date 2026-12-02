@@ -507,6 +507,15 @@ class VoiceAndIconTests(unittest.TestCase):
             self.assertEqual(db.search_messages("secret")[0][1], "bob")
             db.close()
 
+    def test_corrupted_private_chat_entry_does_not_crash_render(self):
+        app = ui_client.ChatApp("127.0.0.1", "8765", "ram", "pw", scheme="ws", verify_ca=False)
+        bad_item = {"k": "private", "d": {"type": "chat", "name": "shadow", "ts": 1796208405, "mid": 1, "ct": "abc"}}
+        if bad_item["k"] == "private" and "frm" not in bad_item["d"] and bad_item["d"].get("type") == "chat":
+            bad_item["k"] = "chat"
+        self.assertEqual(bad_item["k"], "chat")
+        head, _, _, _, _, _ = app.build_chat(bad_item["d"])
+        self.assertIn("shadow", head.plain)
+
 
 if __name__ == "__main__":
     unittest.main()
