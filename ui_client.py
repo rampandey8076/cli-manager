@@ -1034,6 +1034,9 @@ class ChatApp(App):
         self.hidden_offline = self._load_hidden_offline()
         self.public_url = self.ws_url if self.verify_ca else None
         self.theme_name = "midnight"
+        self._save_timer = None
+        self._save_dirty = False
+        self._last_typing_text = None
 
     def _load_hidden_offline(self) -> set[str]:
         try:
@@ -1081,7 +1084,32 @@ class ChatApp(App):
         items = d.get("items", [])
         return items if isinstance(items, list) else []
 
-    def _save_local_state(self):
+    def _save_local_state(self, immediate: bool = False):
+        if immediate:
+            if self._save_timer is not None:
+                try:
+                    self._save_timer.stop()
+                except Exception:
+                    pass
+                self._save_timer = None
+            self._save_dirty = False
+            self._write_local_state_now()
+            return
+        self._save_dirty = True
+        if self._save_timer is None:
+            try:
+                self._save_timer = self.set_timer(0.8, self._flush_local_state)
+            except Exception:
+                self._save_dirty = False
+                self._write_local_state_now()
+
+    def _flush_local_state(self):
+        self._save_timer = None
+        if self._save_dirty:
+            self._save_dirty = False
+            self._write_local_state_now()
+
+    def _write_local_state_now(self):
         try:
             IDENTITY_DIR.mkdir(parents=True, exist_ok=True)
             saved_items = [s for s in self.items if s.get("k") in ("chat", "private", "file")][-300:]
@@ -1101,6 +1129,11 @@ class ChatApp(App):
             os.replace(tmp, path)
         except OSError:
             pass
+
+    def on_unmount(self):
+        if self._save_dirty:
+            self._save_dirty = False
+            self._write_local_state_now()
 
     # ------------------------------------------------------------ layout
     def compose(self) -> ComposeResult:
@@ -1176,7 +1209,7 @@ class ChatApp(App):
         if saved_items:
             self.refresh_top()
             self.call_after_refresh(self.w_chat.scroll_end, animate=False)
-        self.set_timer(1.6, self.min_splash_over)
+        self.set_timer(0.5, self.min_splash_over)
         self.set_timer(7.0, self.close_splash)
         self.set_interval(0.8, self.tick)
         self.run_worker(self.listen(), group="listen", exclusive=True)
@@ -1359,7 +1392,8 @@ class ChatApp(App):
             self.w_offline_btn.display = False
 
         self.w_offline_box.display = bool(all_off) and self.show_offline
-        self.w_offline_box.remove_children()
+        if self.w_offline_box.children:
+            self.w_offline_box.remove_children()
         if all_off and self.show_offline:
             for u in off:
                 self.w_offline_box.mount(
@@ -1438,7 +1472,9 @@ class ChatApp(App):
             text = f"{names[0]} and {names[1]} are typing…"
         else:
             text = f"{len(names)} people are typing…"
-        self.w_typing.update(Text(text, style=f"italic {T['faint']}"))
+        if text != self._last_typing_text:
+            self._last_typing_text = text
+            self.w_typing.update(Text(text, style=f"italic {T['faint']}"))
 
     # ------------------------------------------------------------ transcript rendering
     def push(self, spec):
@@ -1775,6 +1811,7 @@ class ChatApp(App):
             await _open(self.ws_url, kw)
 
     def on_joined(self):
+        attempts = self.attempt
         self.joined = True
         self.attempt = 0
         self.conn, self.steps["connect"] = "ok", "ok"
@@ -1783,7 +1820,7 @@ class ChatApp(App):
         self.render_security()
         self.refresh_top()
         self.update_mode(self.w_input.value)
-        if self.was_joined:
+        if self.was_joined and attempts > 1:
             self.add_system("Reconnected")
             self.notify("You are back online.", title="Reconnected", timeout=3)
         self.was_joined = True
@@ -2035,7 +2072,7 @@ class ChatApp(App):
         who = f"@{target}" if target else "everyone"
         if p.is_dir():
             try:
-                zip_bytes, file_count, _ = pack_folder(p)
+                zip_bytes, file_count, _ = await asyncio.to_thread(pack_folder, p)
             except ValueError as e:
                 self.add_error(str(e))
                 return
@@ -2046,6 +2083,7 @@ class ChatApp(App):
             await self.ws.send(json.dumps(msg))
             self.push({"k": "file", "title": "FOLDER SENT", "sub": f"to {who}", "side": "right",
                        "name": f"{ICONS['folder']} {p.name}/  ({file_count} files · {len(zip_bytes) // 1024 + 1} KB)"})
+            self._save_local_state()
             return
         if not p.is_file():
             self.add_error(f"Not a regular file or folder: {p}")
@@ -2053,13 +2091,15 @@ class ChatApp(App):
         if p.stat().st_size > MAX_FILE_BYTES:
             self.add_error("File too big (max 2 MB)")
             return
-        raw = json.dumps({"f": p.name, "kind": "file"}).encode() + b"\n" + p.read_bytes()
+        file_bytes = await asyncio.to_thread(p.read_bytes)
+        raw = json.dumps({"f": p.name, "kind": "file"}).encode() + b"\n" + file_bytes
         msg = {"type": "file", "ct": seal_bytes(key, raw)}
         if target:
             msg["to"] = target
         await self.ws.send(json.dumps(msg))
         self.push({"k": "file", "title": "FILE SENT", "sub": f"to {who}", "side": "right",
                    "name": f"{p.name}  ({p.stat().st_size // 1024 + 1} KB)"})
+        self._save_local_state()
 
     async def send_code_file(self, p: Path, lang: str | None = None):
         if not p.is_file():
@@ -2100,7 +2140,7 @@ class ChatApp(App):
         self.refresh_css()
         self.render_chrome()
         await self.rebuild_chat()
-        self._save_local_state()
+        self._save_local_state(immediate=True)
 
     def apply_theme_vars(self, name):
         self.theme_name = name
@@ -2370,7 +2410,7 @@ class ChatApp(App):
         self.group_log.clear()
         self.w_chat.remove_children()
         self.refresh_top()
-        self._save_local_state()
+        self._save_local_state(immediate=True)
 
     def action_complete(self):
         try:
