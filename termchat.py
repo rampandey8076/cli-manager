@@ -17,7 +17,7 @@ from invite import encode_invite, ensure_venv, lan_ip, parse_address
 
 CONFIG = Path.home() / ".termchat.json"      # remembers server address + name (never the password)
 # Set this once after deploying (e.g. "wss://termchat-relay.onrender.com") so teammates only enter name + password:
-DEFAULT_SERVER_URL = os.environ.get("TERMCHAT_SERVER", "")
+DEFAULT_SERVER_URL = os.environ.get("TERMCHAT_SERVER", "wss://termchat-relay.onrender.com")
 
 
 def load():
