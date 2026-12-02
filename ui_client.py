@@ -44,7 +44,7 @@ from textual.screen import ModalScreen
 from textual.suggester import Suggester
 from textual.widgets import Button, DirectoryTree, Footer, Input, Static, TextArea, Tree
 from websockets.asyncio.client import connect
-from websockets.exceptions import InvalidMessage
+from websockets.exceptions import ConnectionClosed, InvalidMessage
 
 from invite import Endpoint, encode_invite, lan_ip, parse_address
 
@@ -1485,12 +1485,16 @@ class ChatApp(App):
         """Connect, and keep reconnecting (1s, 2s, 4s, 8s...) until the server rejects us."""
         while not self.fatal:
             self.joined = False
+            silent_drop = False
             try:
                 await self.session()
             except asyncio.CancelledError:
                 raise
             except NoMatches:
                 return                      # the screen is gone: the app is shutting down
+            except ConnectionClosed:
+                silent_drop = True
+                reason = "Connection interrupted"
             except ssl.SSLError as e:
                 self.steps["tls"] = "fail"
                 reason = f"TLS certificate verification failed for {self.display_addr}: {e}"
@@ -1504,6 +1508,7 @@ class ChatApp(App):
             except Exception as e:
                 reason = f"Connection problem: {e}"
             else:
+                silent_drop = True
                 reason = "Connection lost"
             self.ws = None
             if self.fatal or not self.is_running:
@@ -1516,7 +1521,7 @@ class ChatApp(App):
             self.refresh_top()
             self.update_mode(self.w_input.value)
             self.w_input.placeholder = "Reconnecting...  (you can keep typing commands)"
-            if lost_after_join or self.attempt == 1:
+            if (not silent_drop and (lost_after_join or self.attempt == 1)) or (silent_drop and self.attempt == 2):
                 self.add_error(reason.rstrip(".?") + (". Reconnecting..." if lost_after_join else ". Retrying..."))
             await asyncio.sleep(min(8, 2 ** min(self.attempt - 1, 3)))
         self.conn = "bad"
@@ -1538,7 +1543,8 @@ class ChatApp(App):
                 kw["ssl"] = ctx
 
         async def _open(url: str, conn_kw: dict):
-            async with connect(url, max_size=MAX_WS, open_timeout=20, **conn_kw) as ws:
+            async with connect(url, max_size=MAX_WS, open_timeout=20,
+                               ping_interval=15, ping_timeout=15, **conn_kw) as ws:
                 if self.scheme == "wss":
                     if self.verify_ca:
                         self.tls_fp, self.tls_new = None, False

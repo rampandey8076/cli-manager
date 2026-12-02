@@ -158,14 +158,20 @@ async def handler(ws):
         if not name or " " in name or not pub:
             await ws.send(pack(type="error", text="Invalid name (no spaces) or missing key."))
             return
-        if find_user(name):
-            await ws.send(pack(type="error", text=f"'{name}' is already online. Pick another name."))
-            return
         if name in KEYS and KEYS[name] != pub:
             await ws.send(pack(type="error", text=f"'{name}' belongs to a different key (another laptop or "
                                "a lost key file). Pick another name, or ask the server owner to delete "
                                "termchat_data.json."))
             return
+        old_ws = find_user(name)
+        reconnected = False
+        if old_ws is not None:
+            CLIENTS.pop(old_ws, None)
+            reconnected = True
+            try:
+                await old_ws.close(code=1000, reason="reconnected")
+            except Exception:
+                pass
         KEYS[name] = pub
         await ws.send(users_msg())      # keys first, so waiting private messages can be decrypted
         if PUBLIC_URL["url"]:
@@ -188,7 +194,8 @@ async def handler(ws):
         save()
 
         CLIENTS[ws] = {"name": name, "pub": pub}
-        broadcast(CLIENTS.keys(), pack(type="system", text=f"{name} joined"))
+        if not reconnected:
+            broadcast(CLIENTS.keys(), pack(type="system", text=f"{name} joined"))
         broadcast(CLIENTS.keys(), users_msg())
 
         async for raw in ws:
@@ -324,11 +331,13 @@ async def main(port=None, host="0.0.0.0", on_ready=None, tunnel_port=None):
         print("TLS is OFF.")
     async with AsyncExitStack() as stack:
         await stack.enter_async_context(
-            serve(handler, host, port, ssl=ctx, max_size=6 * 1024 * 1024, process_request=health_check)
+            serve(handler, host, port, ssl=ctx, max_size=6 * 1024 * 1024,
+                  ping_interval=15, ping_timeout=15, process_request=health_check)
         )
         if tunnel_port is not None:
             await stack.enter_async_context(
-                serve(handler, "127.0.0.1", int(tunnel_port), ssl=None, max_size=6 * 1024 * 1024, process_request=health_check)
+                serve(handler, "127.0.0.1", int(tunnel_port), ssl=None, max_size=6 * 1024 * 1024,
+                      ping_interval=15, ping_timeout=15, process_request=health_check)
             )
         print(f"TermChat server running on {host}:{port}. Ctrl+C to stop.")
         if on_ready:

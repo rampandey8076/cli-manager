@@ -119,6 +119,20 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                         if m.get("type") == "chat":
                             self.assertEqual(m["text"], "ci test")
                             break
+
+                # Same key reconnects while old socket is still open -> seamless takeover
+                async with connect(f"ws://127.0.0.1:{port}") as ws_old:
+                    await ws_old.send(json.dumps({"type": "join", "name": "carol", "pub": "pub_carol"}))
+                    self.assertEqual(json.loads(await ws_old.recv())["type"], "users")
+                    async with connect(f"ws://127.0.0.1:{port}") as ws_new:
+                        await ws_new.send(json.dumps({"type": "join", "name": "carol", "pub": "pub_carol"}))
+                        msg = json.loads(await asyncio.wait_for(ws_new.recv(), timeout=3))
+                        self.assertEqual(msg["type"], "users")
+                        # Different key for same name must still be rejected
+                        async with connect(f"ws://127.0.0.1:{port}") as ws_bad:
+                            await ws_bad.send(json.dumps({"type": "join", "name": "carol", "pub": "wrong_pub"}))
+                            err = json.loads(await asyncio.wait_for(ws_bad.recv(), timeout=3))
+                            self.assertEqual(err["type"], "error")
             finally:
                 os.environ.pop("TERMCHAT_NO_TLS", None)
                 srv.cancel()
