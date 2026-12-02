@@ -104,10 +104,7 @@ def _check_server_password(ep, password: str):
     return asyncio.run(_probe())
 
 
-def join():
-    _auto_update()
-    cfg = load()
-    default_no_tls = os.environ.get("TERMCHAT_NO_TLS") == "1"
+def _join_cli(cfg, default_no_tls: bool):
     ep = None
     env_server = os.environ.get("TERMCHAT_SERVER")
     saved_host = env_server or (None if "--ask-server" in sys.argv else cfg.get("host"))
@@ -163,6 +160,75 @@ def join():
         if app.return_code == BAD_PASSWORD_EXIT:
             if attempt < 3:
                 print("Wrong password. Please try again.")
+                continue
+            print("Wrong password (3/3 attempts). Exiting.")
+            raise SystemExit(1)
+        break
+
+
+def join():
+    _auto_update()
+    cfg = load()
+    default_no_tls = os.environ.get("TERMCHAT_NO_TLS") == "1"
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        _join_cli(cfg, default_no_tls)
+        return
+
+    from ui_client import BAD_PASSWORD_EXIT, ChatApp, JoinApp
+
+    env_server = os.environ.get("TERMCHAT_SERVER")
+    default_addr = env_server or ("" if "--ask-server" in sys.argv else (cfg.get("host") or DEFAULT_SERVER_URL))
+    default_name = cfg.get("name", "")
+    default_pw = os.environ.get("TERMCHAT_PASSWORD", "")
+    err_msg = ""
+    focus_field = ""
+
+    for attempt in range(1, 4):
+        res = JoinApp(
+            default_addr=default_addr,
+            default_name=default_name,
+            default_pw=default_pw,
+            error=err_msg,
+            focus_field=focus_field,
+            default_no_tls=default_no_tls,
+        ).run()
+        if not res:
+            return
+        if res.get("action") == "host":
+            serve()
+            return
+        ep = res["ep"]
+        name = res["name"]
+        password = res["password"]
+        default_addr = ep.save_value
+        default_name = name
+        default_pw = ""
+        save({"host": ep.save_value, "name": name})
+
+        ok, gkey = _check_server_password(ep, password)
+        if ok is False:
+            if attempt < 3:
+                err_msg = f"Wrong password (attempt {attempt}/3). Please try again."
+                focus_field = "pw"
+                continue
+            print("Wrong password (3/3 attempts). Exiting.")
+            raise SystemExit(1)
+
+        app = ChatApp(
+            ep.host,
+            ep.port,
+            name,
+            password,
+            scheme=ep.scheme,
+            verify_ca=ep.verify_ca,
+            path=ep.path,
+            gkey=gkey,
+        )
+        app.run()
+        if app.return_code == BAD_PASSWORD_EXIT:
+            if attempt < 3:
+                err_msg = f"Wrong password (attempt {attempt}/3). Please try again."
+                focus_field = "pw"
                 continue
             print("Wrong password (3/3 attempts). Exiting.")
             raise SystemExit(1)
