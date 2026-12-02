@@ -1685,16 +1685,16 @@ class ChatApp(App):
             if k == "chat" and isinstance(s.get("d"), dict):
                 mid = s["d"].get("mid")
                 if mid is not None:
-                    self.seen_ids.add(("c", mid))
+                    self.seen_ids.add(("c", mid, s["d"].get("ts") or 0))
                     self.max_mid = max(self.max_mid, int(mid))
                     self.group_log.append((mid, s["d"].get("name", "")))
             elif k == "private" and isinstance(s.get("d"), dict):
                 mid = s["d"].get("mid")
                 if mid is not None:
-                    self.seen_ids.add(("p", mid))
+                    self.seen_ids.add(("p", mid, s["d"].get("ts") or 0))
                     self.max_mid = max(self.max_mid, int(mid))
             elif k == "voice" and s.get("mid") is not None:
-                self.seen_ids.add(("f", s["mid"]))
+                self.seen_ids.add(("f", s["mid"], s.get("ts") or 0))
                 self.max_mid = max(self.max_mid, int(s["mid"]))
             self.items.append(s)
             self.render_item(s)
@@ -2465,7 +2465,8 @@ class ChatApp(App):
         if t == "chat":
             mid = d.get("mid")
             if mid is not None:
-                if ("c", mid) in self.seen_ids:
+                seen_key = ("c", mid, d.get("ts") or 0)
+                if seen_key in self.seen_ids:
                     entry = self.bubbles.get(mid)
                     if entry and d != entry[1]["d"]:
                         entry[1]["d"].clear()
@@ -2473,7 +2474,7 @@ class ChatApp(App):
                         self.refresh_bubble(mid)
                         self._save_local_state()
                     return
-                self.seen_ids.add(("c", mid))
+                self.seen_ids.add(seen_key)
                 self.max_mid = max(self.max_mid, int(mid))
                 self.group_log.append((mid, d["name"]))
             mine = d["name"] == self.username
@@ -2494,9 +2495,10 @@ class ChatApp(App):
         elif t == "private":
             mid = d.get("mid")
             if mid is not None:
-                if ("p", mid) in self.seen_ids:
+                seen_key = ("p", mid, d.get("ts") or 0)
+                if seen_key in self.seen_ids:
                     return
-                self.seen_ids.add(("p", mid))
+                self.seen_ids.add(seen_key)
                 self.max_mid = max(self.max_mid, int(mid))
             mine = d["frm"] == self.username
             if mine and d.get("queued"):
@@ -2539,6 +2541,13 @@ class ChatApp(App):
             self._save_local_state()
         elif t == "server_info":
             self.public_url = d.get("public_url") or (self.ws_url if self.verify_ca else None)
+            if d.get("next_mid") is not None:
+                try:
+                    nxt = int(d["next_mid"])
+                    if nxt <= self.max_mid:
+                        self.max_mid = max(0, nxt - 1)
+                except (TypeError, ValueError):
+                    pass
             self.render_security()
         elif t == "reactions":
             for k, v in d.get("data", {}).items():
@@ -2600,9 +2609,10 @@ class ChatApp(App):
     def receive_file(self, d):
         mid = d.get("mid")
         if mid is not None:
-            if ("f", mid) in self.seen_ids:
+            seen_key = ("f", mid, d.get("ts") or 0)
+            if seen_key in self.seen_ids:
                 return
-            self.seen_ids.add(("f", mid))
+            self.seen_ids.add(seen_key)
             self.max_mid = max(self.max_mid, int(mid))
         sender = d.get("frm", "?")
         try:
@@ -2653,7 +2663,7 @@ class ChatApp(App):
         if meta.get("kind") == "voice":
             dur = float(meta.get("dur") or wav_duration(dest))
             dur_str = fmt_duration(dur)
-            self.push({"k": "voice", "mid": mid, "sub": f"from {sender} {scope}",
+            self.push({"k": "voice", "mid": mid, "ts": d.get("ts") or 0, "sub": f"from {sender} {scope}",
                        "dur": dur_str, "dur_sec": round(dur, 2), "kb": len(data) // 1024 + 1, "path": str(dest)})
             self._save_local_state()
             self.notify(f"Voice message ({dur_str}) from {sender}", title="Voice message", timeout=5)

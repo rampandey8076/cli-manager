@@ -357,13 +357,44 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                                 await pilot.pause(0.05)
                             self.assertTrue(any(s.get("k") == "private" for s in app.items))
 
-                        # Relaunch a fresh ChatApp for alice -> restores theme, group msgs, private DMs, voice notes, keys
+                        # While alice is offline, bob sends a team message -> alice must receive it when she launches app2
+                        async with connect(f"ws://127.0.0.1:{port}") as bws_off:
+                            await bws_off.send(json.dumps({
+                                "name": "bob",
+                                "pub": bpub,
+                                "pw_tag": ui_client.pw_verify_tag(ui_client.group_key("ci-secret")),
+                            }))
+                            for _ in range(10):
+                                pkt = json.loads(await asyncio.wait_for(bws_off.recv(), timeout=2))
+                                if pkt.get("type") == "system" and "end of history" in pkt.get("text", ""):
+                                    break
+                                if pkt.get("type") == "users" and not server.HISTORY:
+                                    break
+                            await bws_off.send(json.dumps({
+                                "type": "chat",
+                                "ct": ui_client.seal(ui_client.group_key("ci-secret"), "team msg while alice offline"),
+                            }))
+                            for _ in range(10):
+                                pkt = json.loads(await asyncio.wait_for(bws_off.recv(), timeout=2))
+                                if pkt.get("type") == "chat":
+                                    break
+
+                        # Relaunch a fresh ChatApp for alice -> restores theme, group msgs, missed team msg, private DMs, voice notes, keys
                         app2 = ui_client.ChatApp("127.0.0.1", str(port), "alice", "ci-secret", scheme="ws", verify_ca=False)
                         async with app2.run_test(size=(120, 38)) as pilot2:
                             for _ in range(40):
-                                if app2.joined:
+                                if app2.joined and any(
+                                    s.get("k") == "chat"
+                                    and app2.read_group(s["d"])[0] == "team msg while alice offline"
+                                    for s in app2.items
+                                ):
                                     break
                                 await pilot2.pause(0.1)
+                            self.assertTrue(any(
+                                s.get("k") == "chat"
+                                and app2.read_group(s["d"])[0] == "team msg while alice offline"
+                                for s in app2.items
+                            ))
                             self.assertEqual(app2.theme_name, "dracula")
                             self.assertEqual(app2.get_css_variables()["tc-bg"], ui_client.THEMES["dracula"]["bg"])
                             self.assertTrue(any(s.get("k") == "private" for s in app2.items))

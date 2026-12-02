@@ -200,13 +200,14 @@ async def handler(ws):
                 pass
         KEYS[name] = pub
         await ws.send(users_msg())      # keys first, so waiting private messages can be decrypted
-        if PUBLIC_URL["url"]:
-            await ws.send(pack(type="server_info", public_url=PUBLIC_URL["url"]))
+        if PUBLIC_URL["url"] or True:
+            await ws.send(pack(type="server_info", public_url=PUBLIC_URL["url"], next_mid=STATE["next"]))
 
         if HISTORY:
+            valid_since = 0 < since_mid < STATE["next"]
             missed = []
             for m in HISTORY:
-                if since_mid > 0:
+                if valid_since:
                     try:
                         if int(json.loads(m).get("mid", 0)) <= since_mid:
                             continue
