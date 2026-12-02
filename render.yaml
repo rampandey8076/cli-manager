@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: termchat-relay
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements-server.txt
+    startCommand: python server.py
+    healthCheckPath: /health
+    envVars:
+      - key: TERMCHAT_NO_TLS
+        value: "1"

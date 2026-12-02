@@ -1,0 +1,50 @@
+{
+  "logo": {
+    "svg": "assets/icons/logo.svg",
+    "glyph": "\u25c6"
+  },
+  "attach": {
+    "svg": "assets/icons/attach.svg",
+    "glyph": "\u2295"
+  },
+  "code": {
+    "svg": "assets/icons/code.svg",
+    "glyph": "</>"
+  },
+  "send": {
+    "svg": "assets/icons/send.svg",
+    "glyph": "\u27a4"
+  },
+  "react": {
+    "svg": "assets/icons/react.svg",
+    "glyph": "\u263a"
+  },
+  "reply": {
+    "svg": "assets/icons/reply.svg",
+    "glyph": "\u21a9"
+  },
+  "file": {
+    "svg": "assets/icons/file.svg",
+    "glyph": "\u25ab"
+  },
+  "folder": {
+    "svg": "assets/icons/folder.svg",
+    "glyph": "\u25a4"
+  },
+  "lock": {
+    "svg": "assets/icons/lock.svg",
+    "glyph": "\u25c6"
+  },
+  "globe": {
+    "svg": "assets/icons/globe.svg",
+    "glyph": "\u25c8"
+  },
+  "close": {
+    "svg": "assets/icons/close.svg",
+    "glyph": "\u2715"
+  },
+  "check": {
+    "svg": "assets/icons/check.svg",
+    "glyph": "\u2714"
+  }
+}

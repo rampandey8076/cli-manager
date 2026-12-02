@@ -1,0 +1,328 @@
+"""TermChat server (Team RAEV). Run: python server.py [port]
+
+A blind relay: it only ever sees ciphertext. It remembers (in termchat_data.json):
+  - the public key of every user who has joined
+  - the last 50 group messages (+ their reactions)
+  - private messages waiting for users who are offline
+All of it stays encrypted. The connection itself is protected with TLS
+(a self-signed certificate is created on first run; clients pin its fingerprint).
+"""
+import asyncio
+from contextlib import AsyncExitStack
+import hashlib
+import inspect
+import json
+import os
+import ssl
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from http import HTTPStatus
+from pathlib import Path
+
+if __name__ == "__main__":
+    try:
+        from invite import ensure_venv
+    except ImportError:
+        ensure_venv = None
+    if ensure_venv:
+        ensure_venv(__file__, required=("websockets", "cryptography"))
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+from websockets.asyncio.server import serve, broadcast
+from websockets.exceptions import ConnectionClosed
+
+DATA_FILE = Path(os.environ.get("TERMCHAT_DATA", Path(__file__).with_name("termchat_data.json")))
+CLIENTS = {}      # websocket -> {"name": str, "pub": str}   (online users)
+KEYS = {}         # name -> public key                        (everyone who ever joined)
+HISTORY = []      # last group messages (JSON strings)
+INBOX = {}        # name -> [JSON strings] waiting for an offline user
+REACTIONS = {}    # str(mid) -> {emoji: [names]}   (only for messages still in HISTORY)
+STATE = {"next": 1}
+PUBLIC_URL = {"url": None}
+MAX_LEN = 8000
+MAX_FILE = 4_000_000
+MAX_HISTORY = 50
+MAX_INBOX = 200
+
+
+def pack(**kw):
+    return json.dumps(kw)
+
+
+def new_mid():
+    mid = STATE["next"]
+    STATE["next"] += 1
+    return mid
+
+
+def history_mids():
+    out = set()
+    for m in HISTORY:
+        try:
+            out.add(json.loads(m)["mid"])
+        except (KeyError, ValueError):
+            pass
+    return out
+
+
+def prune_reactions():
+    keep = {str(m) for m in history_mids()}
+    for k in [k for k in REACTIONS if k not in keep]:
+        del REACTIONS[k]
+
+
+def load():
+    try:
+        d = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+        KEYS.update(d.get("keys", {}))
+        HISTORY.extend(d.get("history", []))
+        INBOX.update(d.get("inbox", {}))
+        REACTIONS.update(d.get("reactions", {}))
+        STATE["next"] = int(d.get("next", 1))
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print(f"Could not read {DATA_FILE.name} ({e}); starting fresh.")
+
+
+def save():
+    try:
+        tmp = DATA_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"keys": KEYS, "history": HISTORY, "inbox": INBOX,
+                                   "reactions": REACTIONS, "next": STATE["next"]}), encoding="utf-8")
+        os.replace(tmp, DATA_FILE)
+    except OSError as e:
+        print(f"Warning: could not save data ({e}).")
+
+
+CLOUD_ENV_KEYS = ("RENDER", "RAILWAY_ENVIRONMENT", "FLY_APP_NAME", "KOYEB_APP_NAME")
+
+
+def is_cloud_env():
+    return any(os.environ.get(k) for k in CLOUD_ENV_KEYS)
+
+
+def make_ssl():
+    """Self-signed TLS certificate (created once). Returns (context, sha256 fingerprint) or (None, None)."""
+    if os.environ.get("TERMCHAT_NO_TLS") == "1" or is_cloud_env():
+        return None, None
+    cert_p = DATA_FILE.with_name("termchat_cert.pem")
+    key_p = DATA_FILE.with_name("termchat_key.pem")
+    if not (cert_p.exists() and key_p.exists()):
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "termchat")])
+        now = datetime.now(timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                .public_key(key.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=3650))
+                .sign(key, hashes.SHA256()))
+        cert_p.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        fd = os.open(key_p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                      serialization.NoEncryption()))
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(cert_p, key_p)
+    der = x509.load_pem_x509_certificate(cert_p.read_bytes()).public_bytes(serialization.Encoding.DER)
+    return ctx, hashlib.sha256(der).hexdigest()
+
+
+def set_public_url(url: str | None):
+    PUBLIC_URL["url"] = url
+    if CLIENTS:
+        broadcast(CLIENTS.keys(), pack(type="server_info", public_url=url))
+
+
+def users_msg():
+    return pack(type="users", users=sorted(c["name"] for c in CLIENTS.values()), keys=dict(KEYS))
+
+
+def find_user(name):
+    for w, c in CLIENTS.items():
+        if c["name"] == name:
+            return w
+    return None
+
+
+async def handler(ws):
+    name = None
+    try:
+        data = json.loads(await ws.recv())
+        name = str(data.get("name", "")).strip().lower()[:20]
+        pub = str(data.get("pub", ""))[:200]
+        if not name or " " in name or not pub:
+            await ws.send(pack(type="error", text="Invalid name (no spaces) or missing key."))
+            return
+        if find_user(name):
+            await ws.send(pack(type="error", text=f"'{name}' is already online. Pick another name."))
+            return
+        if name in KEYS and KEYS[name] != pub:
+            await ws.send(pack(type="error", text=f"'{name}' belongs to a different key (another laptop or "
+                               "a lost key file). Pick another name, or ask the server owner to delete "
+                               "termchat_data.json."))
+            return
+        KEYS[name] = pub
+        await ws.send(users_msg())      # keys first, so waiting private messages can be decrypted
+        if PUBLIC_URL["url"]:
+            await ws.send(pack(type="server_info", public_url=PUBLIC_URL["url"]))
+
+        if HISTORY:
+            await ws.send(pack(type="system", text="--- recent group messages ---"))
+            for m in HISTORY:
+                await ws.send(m)
+            react = {k: v for k, v in REACTIONS.items() if v}
+            if react:
+                await ws.send(pack(type="reactions", data=react))
+            await ws.send(pack(type="system", text="--- end of history ---"))
+        pending = INBOX.get(name, [])
+        if pending:
+            await ws.send(pack(type="system", text=f"--- {len(pending)} private message(s) while you were offline ---"))
+            for m in pending:
+                await ws.send(m)
+            INBOX.pop(name, None)
+        save()
+
+        CLIENTS[ws] = {"name": name, "pub": pub}
+        broadcast(CLIENTS.keys(), pack(type="system", text=f"{name} joined"))
+        broadcast(CLIENTS.keys(), users_msg())
+
+        async for raw in ws:
+            data = json.loads(raw)
+            kind = data.get("type")
+            payload = {k: str(data[k])[:MAX_LEN] for k in ("text", "ct") if data.get(k)}
+            now = int(time.time())
+
+            if kind == "chat" and payload:                 # everyone
+                msg = pack(type="chat", name=name, ts=now, mid=new_mid(), **payload)
+                HISTORY.append(msg)
+                del HISTORY[:-MAX_HISTORY]
+                prune_reactions()
+                save()
+                broadcast(CLIENTS.keys(), msg)
+
+            elif kind == "private" and payload:            # one person (online or offline)
+                to = str(data.get("to", "")).strip().lower()
+                if to not in KEYS:
+                    await ws.send(pack(type="error", text=f"Unknown user '{to}'."))
+                else:
+                    msg = dict(type="private", frm=name, to=to, ts=now, mid=new_mid(), **payload)
+                    target = find_user(to)
+                    if target:
+                        await target.send(pack(**msg))
+                        if target is not ws:
+                            await ws.send(pack(**msg))
+                    else:
+                        INBOX.setdefault(to, []).append(pack(**msg))
+                        del INBOX[to][:-MAX_INBOX]
+                        save()
+                        await ws.send(pack(**msg, queued=True))
+
+            elif kind == "file" and data.get("ct") and len(str(data["ct"])) <= MAX_FILE:
+                ct = str(data["ct"])                       # encrypted file, never stored
+                if data.get("to"):
+                    to = str(data["to"]).strip().lower()
+                    target = find_user(to)
+                    if not target:
+                        await ws.send(pack(type="error", text=f"'{to}' is offline. Files can only be sent to people who are online."))
+                    else:
+                        await target.send(pack(type="file", frm=name, to=to, ct=ct))
+                else:
+                    broadcast([w for w in CLIENTS if w is not ws], pack(type="file", frm=name, ct=ct))
+
+            elif kind == "typing":                         # live only, never stored
+                broadcast([w for w in CLIENTS if w is not ws], pack(type="typing", name=name))
+
+            elif kind == "react":                          # toggle an emoji on a group or private message
+                try:
+                    mid = int(data.get("mid", 0))
+                except (TypeError, ValueError):
+                    mid = 0
+                emoji = str(data.get("emoji", "")).strip()[:8]
+                if data.get("to"):
+                    to = str(data.get("to", "")).strip().lower()
+                    if emoji and mid:
+                        out = pack(type="dm_react", mid=mid, emoji=emoji, frm=name)
+                        target = find_user(to)
+                        if target:
+                            await target.send(out)
+                        if target is not ws:
+                            await ws.send(out)
+                elif emoji and mid in history_mids():
+                    who = REACTIONS.setdefault(str(mid), {}).setdefault(emoji, [])
+                    if name in who:
+                        who.remove(name)
+                    else:
+                        who.append(name)
+                    if not who:
+                        del REACTIONS[str(mid)][emoji]
+                    save()
+                    broadcast(CLIENTS.keys(), pack(type="reactions", data={str(mid): REACTIONS.get(str(mid), {})}))
+
+            elif kind == "seen":                           # read receipt for a private message
+                target = find_user(str(data.get("to", "")).strip().lower())
+                if target:
+                    try:
+                        await target.send(pack(type="seen", mid=int(data.get("mid", 0)), frm=name))
+                    except (TypeError, ValueError):
+                        pass
+
+            elif kind == "users":
+                await ws.send(users_msg())
+    except (ConnectionClosed, json.JSONDecodeError):
+        pass
+    finally:
+        if ws in CLIENTS:
+            name = CLIENTS.pop(ws)["name"]
+            broadcast(CLIENTS.keys(), pack(type="system", text=f"{name} left"))
+            broadcast(CLIENTS.keys(), users_msg())
+
+
+def health_check(connection, request):
+    if request.headers.get("Upgrade", "").lower() != "websocket":
+        return connection.respond(HTTPStatus.OK, "TermChat relay is running.\n")
+    return None
+
+
+def resolve_port():
+    if len(sys.argv) > 1 and sys.argv[1].isdigit():
+        return int(sys.argv[1])
+    return int(os.environ.get("PORT", "8765"))
+
+
+async def main(port=None, host="0.0.0.0", on_ready=None, tunnel_port=None):
+    port = int(port) if port is not None else resolve_port()
+    load()
+    ctx, fp = make_ssl()
+    print(f"Loaded {len(KEYS)} user(s), {len(HISTORY)} saved message(s) from {DATA_FILE.name}.")
+    if ctx:
+        print(f"TLS on. Server fingerprint: {' '.join(fp[i:i + 4] for i in range(0, 16, 4)).upper()} ...")
+    elif is_cloud_env() or os.environ.get("TERMCHAT_NO_TLS") == "1":
+        print("Local TLS off (TLS handled by cloud proxy or public tunnel, or TERMCHAT_NO_TLS=1).")
+    else:
+        print("TLS is OFF.")
+    async with AsyncExitStack() as stack:
+        await stack.enter_async_context(
+            serve(handler, host, port, ssl=ctx, max_size=6 * 1024 * 1024, process_request=health_check)
+        )
+        if tunnel_port is not None:
+            await stack.enter_async_context(
+                serve(handler, "127.0.0.1", int(tunnel_port), ssl=None, max_size=6 * 1024 * 1024, process_request=health_check)
+            )
+        print(f"TermChat server running on {host}:{port}. Ctrl+C to stop.")
+        if on_ready:
+            res = on_ready()
+            if inspect.isawaitable(res):
+                await res
+        await asyncio.Future()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("\nServer stopped.")

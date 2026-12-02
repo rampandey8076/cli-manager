@@ -1,0 +1,203 @@
+"""TermChat launcher (Team RAEV).
+
+  python termchat.py                        join from anywhere (wss://... internet URL, invite code, or ip:port)
+  python termchat.py server [port]          start encrypted server (internet wss:// + local LAN simultaneously)
+  python termchat.py server --lan [port]    start offline local-network-only server
+  python termchat.py public [port]          same as server [--tunnel auto|cloudflare|ssh]
+"""
+import asyncio
+import json
+import os
+import socket
+import sys
+from getpass import getpass
+from pathlib import Path
+
+from invite import encode_invite, ensure_venv, lan_ip, parse_address
+
+CONFIG = Path.home() / ".termchat.json"      # remembers server address + name (never the password)
+
+
+def load():
+    try:
+        return json.loads(CONFIG.read_text())
+    except Exception:
+        return {}
+
+
+def save(data):
+    try:
+        CONFIG.write_text(json.dumps(data))
+    except OSError:
+        pass
+
+
+def ask(prompt, default=""):
+    shown = f" [{default}]" if default else ""
+    return input(f"{prompt}{shown}: ").strip() or default
+
+
+def _free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def join():
+    cfg = load()
+    default_no_tls = os.environ.get("TERMCHAT_NO_TLS") == "1"
+    ep = None
+    while ep is None:
+        raw = ask("Internet wss:// URL, invite code, or server address", cfg.get("host", "localhost"))
+        try:
+            ep = parse_address(raw, default_no_tls=default_no_tls)
+        except ValueError as e:
+            print(f"Invalid address ({e}). Try a wss://... URL, invite code, or ip:port.")
+    if ep.is_invite:
+        print(f"Invite accepted: {ep.display}")
+
+    name = ""
+    while not name or " " in name:
+        name = ask("Your name", cfg.get("name", ""))
+        if " " in name:
+            print("Name can't contain spaces.")
+    password = os.environ.get("TERMCHAT_PASSWORD") or getpass("Team password (hidden, Enter = none): ")
+    save({"host": ep.save_value, "name": name})
+    from ui_client import ChatApp
+    ChatApp(
+        ep.host,
+        ep.port,
+        name,
+        password,
+        scheme=ep.scheme,
+        verify_ca=ep.verify_ca,
+        path=ep.path,
+    ).run()
+
+
+def _parse_serve_args(argv, force_public=False):
+    public = True if force_public else (os.environ.get("TERMCHAT_LAN_ONLY") != "1")
+    preferred = "auto"
+    port = "8765"
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("--public", "-p"):
+            public = True
+        elif arg in ("--lan", "--local", "--offline"):
+            public = False
+        elif arg == "--tunnel" and i + 1 < len(argv):
+            i += 1
+            preferred = argv[i]
+        elif arg.startswith("--tunnel="):
+            preferred = arg.split("=", 1)[1]
+        elif arg.isdigit():
+            port = arg
+        else:
+            print(f"Unknown option: {arg}")
+            print(__doc__)
+            sys.exit(2)
+        i += 1
+    return public, preferred, port
+
+
+async def _supervise_tunnel(tunnel_port: int, preferred: str):
+    import server
+    import tunnel
+
+    def on_url(wss_url: str, provider: str):
+        server.set_public_url(wss_url)
+        print("\n" + "=" * 62)
+        print(f"ANYWHERE ON THE INTERNET (E2E Encrypted · {provider} tunnel)")
+        print(f"  {wss_url}")
+        print("Teammates on ANY network run:  python termchat.py")
+        print("and paste that wss:// address + your team password.")
+        print("(Host on this laptop can join with:  localhost  or that URL)")
+        print("=" * 62 + "\n")
+
+    while True:
+        try:
+            await tunnel.run_tunnel(tunnel_port, preferred=preferred, on_url=on_url)
+        except asyncio.CancelledError:
+            server.set_public_url(None)
+            raise
+        except RuntimeError as e:
+            server.set_public_url(None)
+            first_line = str(e).splitlines()[0]
+            print(f"\n[!] Internet tunnel unavailable ({first_line})")
+            print("    Server is still running locally; retrying internet tunnel in 12s...\n")
+            await asyncio.sleep(12)
+
+
+async def _run_dual(port: int, tunnel_port: int | None, preferred: str):
+    import server
+
+    ready = asyncio.Event()
+    server_task = asyncio.create_task(
+        server.main(port=port, host="0.0.0.0", on_ready=ready.set, tunnel_port=tunnel_port)
+    )
+    await ready.wait()
+
+    tasks = {server_task}
+    if tunnel_port is not None:
+        print(f"Opening free public tunnel ({preferred}) so teammates on any network can join...")
+        tasks.add(asyncio.create_task(_supervise_tunnel(tunnel_port, preferred)))
+
+    done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    for task in pending:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    for task in done:
+        exc = task.exception()
+        if exc:
+            print(f"\nStopped: {exc}")
+            sys.exit(1)
+
+
+def serve(force_public=False):
+    public, preferred, port = _parse_serve_args(sys.argv[2:], force_public=force_public)
+    ip = lan_ip()
+    print(f"Local / nearby address:  {ip}:{port}")
+    try:
+        print(f"Local invite code:       {encode_invite(ip, port)}")
+    except ValueError:
+        pass
+
+    tunnel_port = None
+    if public:
+        import tunnel
+
+        try:
+            picked = tunnel.pick_provider(preferred)
+        except ValueError as e:
+            print(e)
+            sys.exit(2)
+        if not picked:
+            print("[!] No tunnel binary (cloudflared or ssh) found; running local network only.")
+            print(tunnel.install_help())
+        else:
+            tunnel_port = _free_loopback_port()
+
+    sys.argv = ["server.py", port]
+    try:
+        asyncio.run(_run_dual(int(port), tunnel_port, preferred))
+    except KeyboardInterrupt:
+        print("\nServer stopped.")
+
+
+if __name__ == "__main__":
+    ensure_venv(__file__, required=("websockets", "cryptography", "textual"))
+    try:
+        if len(sys.argv) > 1 and sys.argv[1] == "server":
+            serve(force_public=False)
+        elif len(sys.argv) > 1 and sys.argv[1] == "public":
+            serve(force_public=True)
+        elif len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
+            print(__doc__)
+        else:
+            join()
+    except (KeyboardInterrupt, EOFError):
+        print("\nBye!")

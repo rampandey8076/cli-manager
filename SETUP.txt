@@ -1,0 +1,62 @@
+TermChat (Team RAEV) - setup for teammates
+==========================================
+Needs Python 3.10+ (check: python --version). Do this once, inside this folder.
+
+ARCH LINUX / LINUX / MAC
+  python3 -m venv venv
+  source venv/bin/activate
+  pip install -r requirements.txt
+
+WINDOWS (PowerShell or Windows Terminal)
+  python -m venv venv
+  venv\Scripts\activate
+  pip install -r requirements.txt
+
+---------------------------------------------------------------------
+MODE 1: PRIVATE ANYWHERE — NO SAME WI-FI REQUIRED (DEFAULT, FREE)
+---------------------------------------------------------------------
+One person starts the server (provides BOTH an internet wss:// link
+AND a local LAN invite code simultaneously, with full E2E encryption):
+  python termchat.py server
+
+It automatically opens a free zero-account tunnel (`cloudflared` or
+built-in `ssh` via localhost.run) and prints a public address like:
+  wss://something.lhr.life   (or wss://something.trycloudflare.com)
+
+Share that wss://... address + your team password with teammates on
+ANY network (different Wi-Fi, mobile hotspot, different cities).
+Each teammate runs:
+  python termchat.py
+and pastes the wss://... address. (Host can join with `localhost`.)
+
+Note: Both the relay server and tunnel are 100% blind — they only
+ever see ChaCha20-Poly1305 / X25519 ciphertext, never plaintext/keys.
+
+---------------------------------------------------------------------
+MODE 2: ALWAYS-ON 24/7 FREE CLOUD ON RENDER (NO CREDIT CARD)
+---------------------------------------------------------------------
+If you want a permanent address that works even when your laptop is off:
+  1. Push this folder to a free GitHub repository (secrets/data are in .gitignore).
+  2. Sign in to https://render.com with GitHub (no credit card required).
+  3. Click New -> Blueprint -> select your repo (it reads render.yaml, plan: free).
+  4. Once deployed, Render gives you a URL like https://termchat-relay.onrender.com
+  5. Share  wss://termchat-relay.onrender.com  with your team!
+     (Free Render services sleep after 15 min idle and take ~30s to wake up.)
+
+---------------------------------------------------------------------
+MODE 3: OFFLINE LOCAL NETWORK ONLY (NO INTERNET)
+---------------------------------------------------------------------
+Host runs:
+  python termchat.py server --lan
+Teammates on the same WiFi/hotspot run:
+  python termchat.py
+and enter the invite code (e.g. 7K2M-9QXA-4VB) or ip:port printed by the server.
+
+---------------------------------------------------------------------
+IN THE CHAT
+---------------------------------------------------------------------
+  hello = everyone | @name hi = private (or click a name in TEAM)
+  ☺ / ↩ buttons in each message header to react or reply
+  ⊕ button (or Ctrl+F) = open File & Folder Manager to send files or folders
+  </> button = paste syntax-highlighted code snippet | /invite | /quit
+  Remember: activate the venv before running `python termchat.py`.

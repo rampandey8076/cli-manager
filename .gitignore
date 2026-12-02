@@ -1,0 +1,14 @@
+venv/
+__pycache__/
+*.pyc
+*.zip
+termchat_key.pem
+termchat_cert.pem
+termchat_data.json
+termchat_data.tmp
+.DS_Store
+.env
+*.pem
+venv/
+__pycache__/
+termchat_data.json

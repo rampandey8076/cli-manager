@@ -1,0 +1,1986 @@
+"""TermChat client (Team RAEV) - private, end-to-end encrypted team chat in your terminal.
+
+Run: python ui_client.py <host> <port> <name> [team-password]   (or just: python termchat.py)
+
+  hello team          to everyone (encrypted with the team password)
+  @ekta hello         private message (end-to-end encrypted; kept for her if offline)
+  /code file.py       share a code file with syntax highlighting   /paste  multi-line snippet
+  /send file          share a file (/send @ekta file = private)
+  /react up           react to the latest message   /theme dracula   /invite   /who  /fp
+  F1 = About   F2 = key fingerprints   Tab = autocomplete
+"""
+import asyncio
+import base64
+import hashlib
+import io
+import json
+import os
+import re
+import ssl
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+if __name__ == "__main__":
+    from invite import ensure_venv
+    ensure_venv(__file__, required=("websockets", "cryptography", "textual"))
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+from rich.cells import cell_len
+from rich.console import Group
+from rich.style import Style
+from rich.syntax import Syntax
+from rich.text import Text
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.css.query import NoMatches
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.suggester import Suggester
+from textual.widgets import Button, DirectoryTree, Footer, Input, Static, TextArea, Tree
+from websockets.asyncio.client import connect
+from websockets.exceptions import InvalidMessage
+
+from invite import Endpoint, encode_invite, lan_ip, parse_address
+
+
+# ======================= crypto helpers =======================
+def b64e(b):
+    return base64.b64encode(b).decode()
+
+
+def b64d(s):
+    return base64.b64decode(s)
+
+
+def group_key(password):
+    """Team password -> 32-byte key (scrypt)."""
+    return Scrypt(salt=b"termchat-team-v1", length=32, n=2**14, r=8, p=1).derive(password.encode())
+
+
+def seal_bytes(key, data):
+    nonce = os.urandom(12)
+    return b64e(nonce + ChaCha20Poly1305(key).encrypt(nonce, data, None))
+
+
+def unseal_bytes(key, token):
+    raw = b64d(token)
+    return ChaCha20Poly1305(key).decrypt(raw[:12], raw[12:], None)
+
+
+def seal(key, plaintext):
+    return seal_bytes(key, plaintext.encode())
+
+
+def unseal(key, token):
+    return unseal_bytes(key, token).decode()
+
+
+def dm_key(my_private, peer_pub_b64):
+    """X25519 key exchange -> shared 32-byte key only the two users can compute."""
+    shared = my_private.exchange(X25519PublicKey.from_public_bytes(b64d(peer_pub_b64)))
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"termchat-dm-v1").derive(shared)
+
+
+def fingerprint(pub_b64):
+    h = hashes.Hash(hashes.SHA256())
+    h.update(b64d(pub_b64))
+    d = h.finalize().hex()[:16]
+    return " ".join(d[i:i + 4] for i in range(0, 16, 4))
+
+
+IDENTITY_DIR = Path.home() / ".termchat"             # your permanent private key + settings live here
+
+
+def load_identity(name):
+    """Same name -> same key every time, so offline messages can always be decrypted."""
+    safe = re.sub(r"[^a-z0-9_-]", "_", name.lower())
+    path = IDENTITY_DIR / f"identity_{safe}.key"
+    try:
+        IDENTITY_DIR.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            return X25519PrivateKey.from_private_bytes(b64d(path.read_text().strip()))
+        priv = X25519PrivateKey.generate()
+        raw = priv.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                                 serialization.NoEncryption())
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(b64e(raw))
+        return priv
+    except OSError:
+        return X25519PrivateKey.generate()          # could not save: temporary key
+
+
+def pin_check(hostport, fp):
+    """Trust-on-first-use for the server's TLS certificate. -> 'new' | 'ok' | 'changed'."""
+    path = IDENTITY_DIR / "known_servers.json"
+    try:
+        known = json.loads(path.read_text())
+    except Exception:
+        known = {}
+    old = known.get(hostport)
+    if old is None:
+        known[hostport] = fp
+        try:
+            IDENTITY_DIR.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(known))
+        except OSError:
+            pass
+        return "new"
+    return "ok" if old == fp else "changed"
+
+
+def server_fingerprint(ws):
+    tr = getattr(ws, "transport", None)
+    obj = tr.get_extra_info("ssl_object") if tr else None
+    der = obj.getpeercert(binary_form=True) if obj else None
+    return hashlib.sha256(der).hexdigest() if der else None
+
+
+RECEIVE_DIR = Path.home() / "TermChat_received"     # received files are saved here
+MAX_FILE_BYTES = 2 * 1024 * 1024                    # 2 MB limit
+MAX_TEXT_BYTES = 3500                               # per message (keeps encrypted size under the server limit)
+MAX_WS = 6 * 1024 * 1024
+NO_TLS = os.environ.get("TERMCHAT_NO_TLS") == "1"
+COMMANDS = ["/send ", "/code ", "/paste", "/react ", "/theme ", "/invite", "/receipts ", "/who", "/fp",
+            "/clear", "/help", "/quit"]
+EMOJI = {"up": "👍", "heart": "♥", "laugh": "😂", "fire": "🔥", "eyes": "👀", "ok": "✔"}
+DEFAULT_ICONS = {
+    "logo": "◆", "attach": "⊕", "code": "</>", "send": "➤",
+    "react": "☺", "reply": "↩", "file": "▫", "folder": "▤",
+    "lock": "◆", "globe": "◈", "close": "✕", "check": "✔",
+}
+
+
+def load_icons() -> dict[str, str]:
+    icons = dict(DEFAULT_ICONS)
+    manifest = Path(__file__).with_name("assets") / "icons" / "icons.json"
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        for k, v in data.items():
+            if isinstance(v, dict) and v.get("glyph"):
+                icons[k] = str(v["glyph"])
+    except Exception:
+        pass
+    return icons
+
+
+ICONS = load_icons()
+LANGS = {".py": "python", ".js": "javascript", ".ts": "typescript", ".c": "c", ".h": "c", ".cpp": "cpp",
+         ".java": "java", ".go": "go", ".rs": "rust", ".sh": "bash", ".json": "json", ".html": "html",
+         ".css": "css", ".md": "markdown", ".sql": "sql", ".yml": "yaml", ".yaml": "yaml", ".toml": "toml",
+         ".rb": "ruby", ".php": "php", ".lua": "lua", ".kt": "kotlin", ".swift": "swift"}
+FENCE = re.compile(r"```([\w+#-]*)\n(.*?)```", re.S)
+REPLY_PREFIX = "\x1fREPLY:"
+SKIP_DIRS = {".git", "venv", ".venv", "__pycache__", "node_modules", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
+MAX_FOLDER_FILES = 500
+MAX_EXTRACT_BYTES = 20 * 1024 * 1024
+
+
+def encode_reply(text: str, reply_to: dict | None) -> str:
+    if not reply_to:
+        return text
+    q = " ".join(str(reply_to.get("snippet", "")).split())[:90]
+    hdr = {
+        "mid": reply_to.get("mid"),
+        "by": str(reply_to.get("author", ""))[:24],
+        "q": q,
+    }
+    return f"{REPLY_PREFIX}{json.dumps(hdr, separators=(',', ':'))}\n{text}"
+
+
+def decode_reply(text: str) -> tuple[dict | None, str]:
+    if text.startswith(REPLY_PREFIX) and "\n" in text:
+        head, body = text.split("\n", 1)
+        try:
+            hdr = json.loads(head[len(REPLY_PREFIX):])
+            if isinstance(hdr, dict) and "by" in hdr and "q" in hdr:
+                return hdr, body
+        except (ValueError, TypeError):
+            pass
+    return None, text
+
+
+def make_snippet(text: str) -> str:
+    _, body = decode_reply(text)
+    clean = FENCE.sub(lambda m: f"[{m.group(1) or 'code'}] {m.group(2)}", body)
+    flat = " ".join(clean.split())
+    return (flat[:71] + "…") if len(flat) > 72 else flat
+
+
+def pack_folder(folder: Path) -> tuple[bytes, int, int]:
+    """Zip a folder cleanly, skipping build/env artifacts and enforcing MAX_FILE_BYTES."""
+    if not folder.is_dir():
+        raise ValueError(f"Not a folder: {folder}")
+    buf = io.BytesIO()
+    count = 0
+    raw_total = 0
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for root, dirs, files in os.walk(folder):
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not (Path(root) / d).is_symlink())
+            for fname in sorted(files):
+                if fname.endswith(".pyc") or fname == ".DS_Store":
+                    continue
+                fpath = Path(root) / fname
+                if fpath.is_symlink():
+                    continue
+                count += 1
+                if count > MAX_FOLDER_FILES:
+                    raise ValueError(f"Folder has too many files (max {MAX_FOLDER_FILES})")
+                rel = fpath.relative_to(folder).as_posix()
+                data = fpath.read_bytes()
+                raw_total += len(data)
+                if raw_total > MAX_EXTRACT_BYTES:
+                    raise ValueError(f"Folder uncompressed size too large (max {MAX_EXTRACT_BYTES // (1024 * 1024)} MB)")
+                zf.writestr(rel, data)
+    if count == 0:
+        raise ValueError("Folder is empty (no eligible files to send)")
+    zip_bytes = buf.getvalue()
+    if len(zip_bytes) > MAX_FILE_BYTES:
+        raise ValueError(f"Compressed folder is too big ({len(zip_bytes) // 1024 + 1} KB, max {MAX_FILE_BYTES // 1024} KB)")
+    return zip_bytes, count, raw_total
+
+
+def extract_folder_safe(zip_bytes: bytes, dest_dir: Path) -> int:
+    """Safely extract a zip archive into dest_dir, blocking Zip Slip and symlinks."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    base = dest_dir.resolve()
+    count = 0
+    extracted_bytes = 0
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                continue
+            rel = info.filename.replace("\\", "/").lstrip("/")
+            if not rel:
+                continue
+            target = (base / rel).resolve()
+            if not target.is_relative_to(base) or target == base:
+                raise ValueError(f"Unsafe path in archive: {info.filename}")
+            data = zf.read(info)
+            extracted_bytes += len(data)
+            if extracted_bytes > MAX_EXTRACT_BYTES:
+                raise ValueError("Archive exceeds maximum extracted size limit")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            count += 1
+    return count
+
+
+# ======================= themes =======================
+THEMES = {
+    "midnight": dict(bg="#0b1020", panel="#111a33", edge="#27324f", text="#e5e7eb", muted="#a3b1c9",
+                     faint="#8190ab", accent="#22d3ee", violet="#a78bfa", green="#34d399", amber="#fbbf24",
+                     red="#f87171", blue="#38bdf8", code="#0d1426", syntax="one-dark",
+                     users=["#38bdf8", "#f472b6", "#a3e635", "#fbbf24", "#c084fc", "#2dd4bf", "#fb923c", "#818cf8"]),
+    "dracula": dict(bg="#1e1f29", panel="#282a36", edge="#44475a", text="#f8f8f2", muted="#c9cde0",
+                    faint="#9ea5c4", accent="#8be9fd", violet="#bd93f9", green="#50fa7b", amber="#f1fa8c",
+                    red="#ff6e6e", blue="#80bfff", code="#21222c", syntax="dracula",
+                    users=["#8be9fd", "#ff79c6", "#50fa7b", "#ffb86c", "#bd93f9", "#f1fa8c", "#ff9580", "#80bfff"]),
+    "nord": dict(bg="#2e3440", panel="#3b4252", edge="#4c566a", text="#eceff4", muted="#d8dee9",
+                 faint="#a9b4c8", accent="#88c0d0", violet="#b48ead", green="#a3be8c", amber="#ebcb8b",
+                 red="#e08791", blue="#81a1c1", code="#2b303b", syntax="nord",
+                 users=["#88c0d0", "#b48ead", "#a3be8c", "#ebcb8b", "#81a1c1", "#d08770", "#8fbcbb", "#e0a3b5"]),
+    "matrix": dict(bg="#000000", panel="#04110a", edge="#0f3d1e", text="#b6ffb6", muted="#6fd16f",
+                   faint="#4fae4f", accent="#00ff66", violet="#b6ff00", green="#00ff66", amber="#e0ff4d",
+                   red="#ff5c5c", blue="#2ecc71", code="#020a05", syntax="monokai",
+                   users=["#00ff66", "#b6ff00", "#4dffa6", "#9dff4d", "#00e0a0", "#7dff7d", "#c8ff4d", "#33ff99"]),
+    "light": dict(bg="#f6f7fb", panel="#e6e9f3", edge="#bcc3da", text="#1f2937", muted="#475569",
+                  faint="#5b677c", accent="#0e7490", violet="#6d28d9", green="#047857", amber="#b45309",
+                  red="#b91c1c", blue="#1d4ed8", code="#eef0f7", syntax="default",
+                  users=["#1d4ed8", "#be185d", "#4d7c0f", "#b45309", "#7e22ce", "#0f766e", "#c2410c", "#4338ca"]),
+}
+T = dict(THEMES["midnight"])        # the active theme (module-level so every widget reads the same colors)
+
+
+def color_for(name):
+    return T["users"][sum(map(ord, name)) % len(T["users"])]
+
+
+def _rgb(h):
+    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+
+
+LOGO = ["▀█▀ █▀▀ █▀█ █▀▄▀█ █▀▀ █ █ ▄▀█ ▀█▀",
+        " █  ██▄ █▀▄ █ ▀ █ █▄▄ █▀█ █▀█  █ "]
+
+
+def logo_text():
+    t = Text(justify="center")
+    a, b = _rgb(T["accent"]), _rgb(T["violet"])
+    for row in LOGO:
+        for i, ch in enumerate(row):
+            f = i / max(1, len(row) - 1)
+            r, g, bl = (int(a[k] + (b[k] - a[k]) * f) for k in range(3))
+            t.append(ch, style=f"bold rgb({r},{g},{bl})")
+        t.append("\n")
+    return t
+
+
+def hhmm(d):
+    return time.strftime("%H:%M", time.localtime(d.get("ts") or time.time()))
+
+
+def body_parts(text, me=None):
+    """Message text -> list of renderables. Fenced ``` blocks become syntax-highlighted code."""
+    def plain(s):
+        t = Text(s)
+        if me:
+            t.highlight_regex(rf"(?<!\w)@{re.escape(me)}\b", style=f"bold {T['amber']}")
+        return t
+    parts, pos = [], 0
+    for m in FENCE.finditer(text):
+        pre = text[pos:m.start()].strip("\n")
+        if pre:
+            parts.append(plain(pre))
+        parts.append(Syntax(m.group(2).rstrip("\n"), (m.group(1) or "text").lower(), theme=T["syntax"],
+                            line_numbers=True, word_wrap=True, background_color=T["code"]))
+        pos = m.end()
+    tail = text[pos:].strip("\n")
+    if tail or not parts:
+        parts.append(plain(tail))
+    return parts
+
+
+class Complete(Suggester):
+    """Ghost-text autocomplete for @names, /commands, themes and reactions (Tab or Right arrow)."""
+
+    def __init__(self, chat):
+        super().__init__(use_cache=False, case_sensitive=True)
+        self.chat = chat
+
+    async def get_suggestion(self, value):
+        v = value.lower()
+        pool = None
+        if v.startswith("@") and " " not in v:
+            pool = [f"@{u} " for u in sorted(self.chat.keys) if u != self.chat.username]
+        elif v.startswith("/send @") and v.count(" ") == 1:
+            pool = [f"/send @{u} " for u in sorted(self.chat.keys) if u != self.chat.username]
+        elif v.startswith("/theme ") and v.count(" ") == 1:
+            pool = [f"/theme {n}" for n in THEMES]
+        elif v.startswith("/react ") and v.count(" ") == 1:
+            pool = [f"/react {n}" for n in EMOJI]
+        elif v.startswith("/receipts ") and v.count(" ") == 1:
+            pool = ["/receipts on", "/receipts off"]
+        elif v.startswith("/") and " " not in v:
+            pool = COMMANDS
+        for s in pool or []:
+            if s.startswith(v) and s.strip() != v:
+                return value + s[len(value):]
+        return None
+
+
+class Bubble(Static):
+    """One system/info/file/welcome card."""
+
+
+class MsgButton(Button):
+    """Per-message action button (React / Reply) without static IDs so theme rebuilds stay safe."""
+
+    def __init__(self, label: str, action_kind: str, mid: int, author: str, snippet: str,
+                 peer: str | None = None, tooltip: str | None = None):
+        super().__init__(label, compact=True, flat=True, classes="act-btn", tooltip=tooltip)
+        self.action_kind = action_kind
+        self.msg_mid = mid
+        self.msg_author = author
+        self.msg_snippet = snippet
+        self.msg_peer = peer
+
+
+class MessageBox(Vertical):
+    """Interactive rounded chat card with inline header actions (☺ / ↩) and message body."""
+
+    def __init__(self, head_renderable, body_renderable, classes: str, mid: int | None = None,
+                 author: str = "", snippet: str = "", peer: str | None = None, can_act: bool = False):
+        super().__init__(classes=classes)
+        self.head_renderable = head_renderable
+        self.body_renderable = body_renderable
+        self.msg_mid = mid
+        self.msg_author = author
+        self.msg_snippet = snippet
+        self.msg_peer = peer
+        self.can_act = can_act and (mid is not None)
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(classes="msg-head"):
+            yield Static(self.head_renderable, classes="msg-meta")
+            if self.can_act:
+                yield MsgButton("☺", "react", self.msg_mid, self.msg_author, self.msg_snippet,
+                                self.msg_peer, tooltip="React to message")
+                yield MsgButton("↩", "reply", self.msg_mid, self.msg_author, self.msg_snippet,
+                                self.msg_peer, tooltip="Reply to message")
+        yield Static(self.body_renderable, classes="msg-body")
+
+    def update_body(self, body_renderable):
+        self.body_renderable = body_renderable
+        self.query_one(".msg-body", Static).update(body_renderable)
+
+
+class ReactScreen(ModalScreen):
+    """WhatsApp-style quick emoji reaction picker modal."""
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel"),
+        Binding("1", "pick_0", "👍", show=False),
+        Binding("2", "pick_1", "♥", show=False),
+        Binding("3", "pick_2", "😂", show=False),
+        Binding("4", "pick_3", "🔥", show=False),
+        Binding("5", "pick_4", "👀", show=False),
+        Binding("6", "pick_5", "✔", show=False),
+    ]
+    CSS = """
+    ReactScreen { align: center middle; background: black 65%; }
+    #react-card { width: 54; max-width: 94%; height: auto; background: $tc-panel;
+                  border: round $tc-accent; padding: 1 2; }
+    #react-head { height: auto; margin-bottom: 1; }
+    #react-row { height: auto; align-horizontal: center; margin-bottom: 1; }
+    .emoji-btn { min-width: 5; width: auto; height: 1; padding: 0 1; margin: 0 1;
+                 background: $tc-bg; color: $tc-text; border: none; }
+    .emoji-btn:hover { background: $tc-accent 30%; color: $tc-accent; }
+    .emoji-btn.active { background: $tc-accent; color: $tc-bg; text-style: bold; }
+    #react-hint { height: 1; text-align: center; }
+    """
+
+    def __init__(self, author: str, snippet: str, active: set[str] | None = None):
+        super().__init__()
+        self.author = author
+        self.snippet = snippet
+        self.active = active or set()
+        self.choices = list(EMOJI.values())
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="react-card"):
+            head = Text()
+            head.append("React to ", style=f"bold {T['accent']}")
+            head.append(self.author, style=f"bold {color_for(self.author)}")
+            if self.snippet:
+                head.append(f"\n“{self.snippet}”", style=T["muted"])
+            yield Static(head, id="react-head")
+            with Horizontal(id="react-row"):
+                for idx, em in enumerate(self.choices):
+                    cls = "emoji-btn active" if em in self.active else "emoji-btn"
+                    yield Button(em, id=f"em-{idx}", compact=True, classes=cls)
+            yield Static(Text("Click an emoji or press 1-6   ·   Esc cancel", style=T["faint"]), id="react-hint")
+
+    def on_button_pressed(self, event: Button.Pressed):
+        bid = event.button.id or ""
+        if bid.startswith("em-"):
+            self.dismiss(self.choices[int(bid.split("-", 1)[1])])
+
+    def action_pick_0(self): self.dismiss(self.choices[0])
+    def action_pick_1(self): self.dismiss(self.choices[1])
+    def action_pick_2(self): self.dismiss(self.choices[2])
+    def action_pick_3(self): self.dismiss(self.choices[3])
+    def action_pick_4(self): self.dismiss(self.choices[4])
+    def action_pick_5(self): self.dismiss(self.choices[5])
+    def action_cancel(self): self.dismiss(None)
+
+
+class FilePickerScreen(ModalScreen):
+    """Interactive File & Folder Manager to attach files, folders (.zip), or code snippets."""
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    CSS = """
+    FilePickerScreen { align: center middle; background: black 70%; }
+    #fp-box { width: 96; max-width: 96%; height: 88%; background: $tc-panel;
+              border: round $tc-accent; padding: 1 2; }
+    #fp-title { height: 1; }
+    #fp-path { height: 1; margin-bottom: 1; }
+    #fp-toolbar { height: auto; margin-bottom: 1; align-vertical: middle; }
+    .fp-nav { min-width: 6; width: auto; height: 1; padding: 0 1; margin-right: 1;
+              background: $tc-bg; color: $tc-text; border: none; }
+    .fp-nav:hover { background: $tc-accent 25%; color: $tc-accent; }
+    #fp-target { min-width: 16; width: auto; height: 1; padding: 0 1;
+                 background: $tc-violet 24%; color: $tc-text; border: none; }
+    #fp-target:hover { background: $tc-violet 45%; }
+    #fs-tree { height: 1fr; background: $tc-bg; border: round $tc-edge; padding: 0 1;
+               scrollbar-background: $tc-bg; scrollbar-color: $tc-edge;
+               scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
+    #fp-sel { height: 2; margin-top: 1; padding: 0 1; background: $tc-bg; color: $tc-text; }
+    #fp-actions { height: auto; margin-top: 1; align-horizontal: right; }
+    .fp-act { min-width: 10; width: auto; height: 1; padding: 0 2; margin-left: 1; border: none; }
+    #fp-send { background: $tc-accent; color: $tc-bg; text-style: bold; }
+    #fp-send:disabled { background: $tc-edge; color: $tc-faint; }
+    #fp-code { background: $tc-green 25%; color: $tc-green; }
+    #fp-code:disabled { background: $tc-edge; color: $tc-faint; }
+    #fp-cancel { background: $tc-bg; color: $tc-muted; }
+    """
+
+    def __init__(self, start_dir: Path, online_users: list[str], me: str, has_group_key: bool):
+        super().__init__()
+        self.project_dir = Path.cwd()
+        self.root_dir = start_dir
+        self.selected_path: Path | None = None
+        self.targets: list[str | None] = []
+        if has_group_key:
+            self.targets.append(None)
+        for u in sorted(online_users):
+            if u != me:
+                self.targets.append(u)
+        self.target_idx = 0
+
+    @property
+    def current_target(self) -> str | None:
+        return self.targets[self.target_idx] if self.targets else None
+
+    def target_label(self) -> str:
+        if not self.targets:
+            return "To: (set password or wait for peer)"
+        t = self.current_target
+        return "To: Everyone (encrypted)" if t is None else f"To: @{t} (private)"
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="fp-box"):
+            yield Static(Text.assemble((f"{ICONS['attach']} File & Folder Manager", f"bold {T['accent']}"),
+                                       ("   click a file or folder to select", T["muted"])), id="fp-title")
+            yield Static(Text(str(self.root_dir), style=T["faint"]), id="fp-path")
+            with Horizontal(id="fp-toolbar"):
+                yield Button("Project", id="fp-proj", compact=True, classes="fp-nav")
+                yield Button("Home", id="fp-home", compact=True, classes="fp-nav")
+                yield Button("Up ↑", id="fp-up", compact=True, classes="fp-nav")
+                yield Button(self.target_label(), id="fp-target", compact=True)
+            yield DirectoryTree(str(self.root_dir), id="fs-tree")
+            yield Static(Text("Select a file or folder above...", style=T["muted"]), id="fp-sel")
+            with Horizontal(id="fp-actions"):
+                yield Button("Send File", id="fp-send", compact=True, disabled=True, classes="fp-act")
+                yield Button("Send as Code", id="fp-code", compact=True, disabled=True, classes="fp-act")
+                yield Button("Cancel", id="fp-cancel", compact=True, classes="fp-act")
+
+    def on_mount(self):
+        self.query_one("#fs-tree", DirectoryTree).focus()
+
+    def _set_root(self, new_root: Path):
+        if new_root.is_dir():
+            self.root_dir = new_root
+            self.query_one("#fs-tree", DirectoryTree).path = str(new_root)
+            self.query_one("#fp-path", Static).update(Text(str(new_root), style=T["faint"]))
+            self._select(new_root)
+
+    def _select(self, path: Path):
+        self.selected_path = path
+        sel = self.query_one("#fp-sel", Static)
+        btn_send = self.query_one("#fp-send", Button)
+        btn_code = self.query_one("#fp-code", Button)
+        can_send_target = bool(self.targets)
+        if path.is_dir():
+            sel.update(Text.assemble((f"{ICONS['folder']} Folder: ", f"bold {T['amber']}"), (path.name or str(path), f"bold {T['text']}"),
+                                     ("  (will be zipped & encrypted, max 2 MB)", T["faint"])))
+            btn_send.label = "Send Folder (.zip)"
+            btn_send.disabled = not can_send_target
+            btn_code.disabled = True
+        elif path.is_file():
+            try:
+                sz = path.stat().st_size
+                sz_txt = f"{sz / 1024:.1f} KB" if sz < 1024 * 1024 else f"{sz / (1024 * 1024):.2f} MB"
+            except OSError:
+                sz, sz_txt = 0, "?"
+            over = sz > MAX_FILE_BYTES
+            info = Text.assemble((f"{ICONS['file']} File: ", f"bold {T['accent']}"), (path.name, f"bold {T['text']}"),
+                                 (f"  ({sz_txt})", T["red"] if over else T["muted"]))
+            if over:
+                info.append("  — exceeds 2 MB limit", style=T["red"])
+            sel.update(info)
+            btn_send.label = "Send File"
+            btn_send.disabled = over or (not can_send_target)
+            btn_code.disabled = False
+        else:
+            btn_send.disabled = True
+            btn_code.disabled = True
+
+    def on_tree_node_highlighted(self, event: Tree.NodeHighlighted):
+        data = getattr(event.node, "data", None)
+        if data is not None and hasattr(data, "path"):
+            self._select(Path(data.path))
+
+    def on_directory_tree_file_selected(self, event: DirectoryTree.FileSelected):
+        event.stop()
+        self._select(Path(event.path))
+
+    def on_directory_tree_directory_selected(self, event: DirectoryTree.DirectorySelected):
+        self._select(Path(event.path))
+
+    def on_button_pressed(self, event: Button.Pressed):
+        bid = event.button.id
+        if bid == "fp-proj":
+            self._set_root(self.project_dir)
+        elif bid == "fp-home":
+            self._set_root(Path.home())
+        elif bid == "fp-up":
+            self._set_root(self.root_dir.parent)
+        elif bid == "fp-target":
+            if len(self.targets) > 1:
+                self.target_idx = (self.target_idx + 1) % len(self.targets)
+                event.button.label = self.target_label()
+        elif bid == "fp-send" and self.selected_path is not None:
+            kind = "folder" if self.selected_path.is_dir() else "file"
+            self.dismiss((kind, self.selected_path, self.current_target))
+        elif bid == "fp-code" and self.selected_path is not None and self.selected_path.is_file():
+            self.dismiss(("code", self.selected_path, self.current_target))
+        elif bid == "fp-cancel":
+            self.dismiss(None)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
+class AboutScreen(ModalScreen):
+    BINDINGS = [Binding("escape", "dismiss", "Close"), Binding("f1", "dismiss", "Close"),
+                Binding("q", "dismiss", "Close")]
+    CSS = """
+    AboutScreen { align: center middle; background: black 70%; }
+    #about { width: 86; max-width: 96%; height: 92%; background: $tc-panel; border: round $tc-accent;
+             padding: 1 2; scrollbar-background: $tc-panel; scrollbar-color: $tc-edge;
+             scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
+    """
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="about"):
+            yield Static(self.content())
+
+    def content(self):
+        t = Text()
+        h = lambda s: t.append(f"\n{s}\n", style=f"bold {T['accent']}")
+        p = lambda s, st=None: t.append(s + "\n", style=st or T["text"])
+        t.append(logo_text())
+        t.append("\nPrivate team chat that lives in your terminal.\n", style=f"bold {T['text']}")
+        h("THE PROBLEM")
+        p("Developers live in the terminal, but to talk to a teammate they must leave it and open a heavy "
+          "chat app that eats RAM, needs good internet and keeps messages on someone else's server.")
+        h("OUR SOLUTION")
+        p("TermChat runs inside the terminal on Arch Linux, Windows and macOS. One command starts an encrypted "
+          "relay that works across ANY network over the internet (no same Wi-Fi required) or offline LAN.")
+        h("THREE LAYERS OF PRIVACY")
+        p("  ◆ Private @messages: X25519 key exchange + ChaCha20-Poly1305 (end-to-end).")
+        p("  ◆ Group chat: locked with a key made from your team password (scrypt).")
+        p("  ◆ Transport is TLS (CA-verified WSS over internet tunnels, or pinned cert on LAN).")
+        p("  ◆ Both the relay and internet tunnel are 100% blind: they only ever see ciphertext, never a key.")
+        p("  ◆ F2 shows key fingerprints: compare them on a call to detect tampering.")
+        h("MADE FOR DEVELOPERS")
+        p("  ◆ Click React or Reply right under any message bubble (just like WhatsApp).")
+        p(f"  ◆ Click {ICONS['attach']} (or press Ctrl+F) to open the File & Folder Manager and send files or zipped folders.")
+        p("  ◆ /code file.py or </> button shares code with syntax highlighting.")
+        p("  ◆ Offline? Private messages wait on the server, still encrypted, until the person returns.")
+        p("  ◆ Auto-reconnect, typing indicators, mentions (hey @ekta), reactions, read receipts, 5 themes.")
+        h("COMMANDS")
+        for k, v in [("hello team", "message everyone  (hey @ekta = mention)"),
+                     ("@ekta hi", "private message (Tab or click a name in PEOPLE)"),
+                     ("/code f.py", "share a code file  |  /paste = write a snippet"),
+                     ("/send path", "share a file or folder (2 MB)  |  /send @ekta path = private"),
+                     ("/react up", "react to the latest message (or click ☺ React on a message)"),
+                     ("/theme name", "midnight dracula nord matrix light"),
+                     ("/invite", "show the invite code or wss:// URL for this server"),
+                     ("/receipts off", "stop sending read receipts"),
+                     ("/who  /fp", "who is online  |  key fingerprints"),
+                     ("/clear  /quit", "clear the screen  |  leave")]:
+            t.append(f"  {k:<14}", style=f"bold {T['accent']}")
+            t.append(v + "\n", style=T["muted"])
+        h("BUILT BY")
+        p("Team RAEV: Ram · Aradhya · Ekta · Vedica", T["muted"])
+        t.append("\nPress Esc to close", style=T["faint"])
+        return t
+
+
+class PasteScreen(ModalScreen):
+    BINDINGS = [Binding("escape", "cancel", "Cancel"), Binding("ctrl+s", "send", "Send")]
+    CSS = """
+    PasteScreen { align: center middle; background: black 70%; }
+    #paste { width: 92; max-width: 96%; height: 26; background: $tc-panel; border: round $tc-accent; padding: 1 2; }
+    #paste-title { height: 1; margin-bottom: 1; }
+    #code { height: 1fr; background: $tc-bg; color: $tc-text; }
+    #paste-hint { height: 1; margin-top: 1; }
+    """
+
+    def __init__(self, lang):
+        super().__init__()
+        self.lang = lang
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="paste"):
+            yield Static(Text.assemble(("Share a code snippet", f"bold {T['accent']}"),
+                                       (f"   language: {self.lang}", T["muted"])), id="paste-title")
+            yield TextArea(id="code", show_line_numbers=True)
+            yield Static(Text("Ctrl+S  send to everyone      Esc  cancel", style=T["faint"]), id="paste-hint")
+
+    def on_mount(self):
+        self.query_one("#code", TextArea).focus()
+
+    def action_send(self):
+        self.dismiss(self.query_one("#code", TextArea).text)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
+CSS = """
+Screen { background: $tc-bg; layers: base overlay; }
+#root { layer: base; height: 100%; }
+
+#topbar { dock: top; height: 3; background: $tc-panel; border-bottom: solid $tc-edge; padding: 0 2; align-vertical: middle; }
+#brand { width: 1fr; height: 1; }
+.pill { height: 1; width: auto; padding: 0 1; margin-left: 1; text-style: bold; }
+.pill.ok { background: $tc-green 18%; color: $tc-green; }
+.pill.bad { background: $tc-red 20%; color: $tc-red; }
+.pill.warn { background: $tc-amber 18%; color: $tc-amber; }
+.pill.info { background: $tc-text 10%; color: $tc-muted; }
+
+#body { height: 1fr; padding: 0; }
+#side { width: 34; background: $tc-panel; border-right: solid $tc-edge; padding: 1 2;
+        scrollbar-background: $tc-panel; scrollbar-color: $tc-edge;
+        scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
+#people, #security, #shortcuts { height: auto; padding: 0; margin-bottom: 1; background: transparent; }
+#people { link-style: none; link-style-hover: bold; link-color: $tc-muted; link-color-hover: $tc-accent;
+          link-background: transparent; link-background-hover: $tc-accent 15%; }
+#main { width: 1fr; padding: 0; background: $tc-bg; }
+
+#chat { height: 1fr; border: none; background: $tc-bg; padding: 1 3 0 3;
+        scrollbar-background: $tc-bg; scrollbar-color: $tc-edge;
+        scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
+.row { height: auto; width: 1fr; margin-bottom: 1; }
+.row.right { align-horizontal: right; }
+.row.center { align-horizontal: center; }
+
+.b { width: auto; max-width: 76%; height: auto; padding: 0 2; color: $tc-text; }
+.b.theirs { background: $tc-panel; border-left: thick $tc-blue; }
+.b.mine { background: $tc-accent 14%; border-right: thick $tc-accent; }
+.b.private.theirs { background: $tc-violet 16%; border-left: thick $tc-violet; }
+.b.private.mine { background: $tc-violet 20%; border-right: thick $tc-violet; }
+.b.mention { background: $tc-amber 16%; border-left: thick $tc-amber; }
+.b.locked { background: $tc-red 15%; border-left: thick $tc-red; }
+.b.file { background: $tc-green 12%; border-left: thick $tc-green; }
+.b.err { background: $tc-red 15%; border-left: thick $tc-red; }
+.b.info { background: $tc-panel; border-left: thick $tc-amber; }
+.b.welcome { width: 68; max-width: 94%; background: $tc-panel; border: round $tc-edge; padding: 1 3; }
+.sys { width: 1fr; height: auto; color: $tc-faint; text-align: center; margin-bottom: 1; }
+.divider { width: 1fr; height: auto; color: $tc-amber; text-style: bold; text-align: center; margin-bottom: 1; }
+
+.msg-head { width: auto; height: 1; margin-bottom: 0; align-vertical: middle; }
+.msg-meta { width: auto; height: 1; margin-right: 2; }
+.msg-body { width: auto; height: auto; }
+.act-btn { min-width: 3; width: auto; height: 1; padding: 0 1; margin-left: 0;
+           background: transparent; color: $tc-faint; border: none; }
+.act-btn:hover { background: $tc-accent 25%; color: $tc-accent; text-style: bold; }
+.act-btn:focus { background: transparent; color: $tc-accent; }
+
+#typing { height: 1; padding: 0 3; background: $tc-bg; }
+#composer-wrap { height: auto; background: $tc-panel; border-top: solid $tc-edge; padding: 0 2; }
+#mode { height: 1; padding: 0 1; }
+#reply-bar { display: none; height: 1; background: $tc-bg; border-left: thick $tc-accent;
+             padding: 0 1; margin-bottom: 0; align-vertical: middle; }
+#reply-bar.show { display: block; }
+#reply-text { width: 1fr; height: 1; color: $tc-text; }
+#btn-cancel-reply { min-width: 3; width: auto; height: 1; padding: 0 1;
+                    background: transparent; color: $tc-muted; border: none; }
+#btn-cancel-reply:hover { color: $tc-red; }
+
+#composer { height: auto; align-vertical: middle; }
+.comp-btn { min-width: 5; width: auto; height: 3; padding: 0 1; margin-right: 1;
+            background: $tc-bg; color: $tc-muted; border: round $tc-edge; content-align: center middle; }
+.comp-btn:hover { border: round $tc-accent; color: $tc-accent; background: $tc-accent 12%; }
+.comp-btn:focus { border: round $tc-edge; background: $tc-bg; color: $tc-accent; }
+.comp-send { margin-right: 0; margin-left: 1; color: $tc-green; }
+.comp-send:hover { border: round $tc-green; color: $tc-green; background: $tc-green 15%; }
+#input { width: 1fr; background: $tc-bg; border: round $tc-edge; color: $tc-text; }
+#input:focus { border: round $tc-accent; }
+#input.mode-private { border: round $tc-violet; }
+#input.mode-cmd { border: round $tc-amber; }
+
+Footer { background: $tc-panel; }
+Footer .footer-key--key { color: $tc-accent; background: $tc-panel; text-style: bold; }
+Footer .footer-key--description { color: $tc-muted; background: $tc-panel; }
+
+#splash { layer: overlay; width: 100%; height: 100%; background: $tc-bg; align: center middle; }
+#splash-card { width: 70; max-width: 96%; height: auto; padding: 1 3; border: round $tc-edge;
+               background: $tc-panel; text-align: center; }
+"""
+
+
+class ChatApp(App):
+    TITLE = "TermChat"
+    CSS = CSS
+    BINDINGS = [
+        Binding("f1", "about", "About"),
+        Binding("f2", "keys", "Fingerprints"),
+        Binding("ctrl+f", "open_files", "Files"),
+        Binding("ctrl+l", "clear", "Clear"),
+        Binding("escape", "cancel_reply", "Cancel reply", show=False),
+        Binding("tab", "complete", "Autocomplete", show=False, priority=True),
+        Binding("ctrl+q", "quit", "Quit"),
+        Binding("ctrl+c", "quit", "Quit", show=False),
+    ]
+
+    def get_css_variables(self):
+        v = super().get_css_variables()
+        v.update({f"tc-{k}": val for k, val in T.items() if isinstance(val, str) and val.startswith("#")})
+        return v
+
+    def __init__(self, host, port, name, password="", scheme=None, verify_ca=None, path=""):
+        super().__init__()
+        if scheme is None or verify_ca is None:
+            raw_addr = host if "://" in str(host) else (f"{host}:{port}" if port else str(host))
+            ep = parse_address(raw_addr, default_no_tls=NO_TLS)
+        else:
+            ep = Endpoint(
+                scheme=scheme,
+                host=str(host),
+                port=str(port or ("443" if scheme == "wss" else "80")),
+                path=path or "",
+                verify_ca=bool(verify_ca),
+            )
+        self.scheme = ep.scheme
+        self.host = ep.host
+        self.port = ep.port
+        self.path = ep.path
+        self.verify_ca = ep.verify_ca
+        self.ws_url = ep.url
+        self.display_addr = ep.display
+        self.username = name.lower()
+        self.ws = None
+        self.priv = load_identity(self.username)
+        self.pub = b64e(self.priv.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw))
+        self.gkey = group_key(password) if password else None
+        self.keys = {}              # every registered user -> public key (from server)
+        self.online = set()
+        self.conn = "wait"          # wait | ok | bad
+        self.joined = False         # server accepted us on the current connection
+        self.was_joined = False     # we have been connected before (so this is a reconnect)
+        self.fatal = False
+        self.attempt = 0
+        self.steps = {"keys": "ok", "tls": "wait" if self.scheme == "wss" else "warn", "connect": "wait",
+                      "crypto": "ok" if self.gkey else "warn"}
+        self.tls_fp, self.tls_new = None, False
+        self.splash_open = True
+        self.min_splash_done = False
+        # transcript + chat state
+        self.items = []
+        self.bubbles = {}           # mid -> (MessageBox, spec)
+        self.seen_ids = set()
+        self.group_log = []         # [(mid, name)] of group messages, oldest first
+        self.reactions = {}         # mid -> {emoji: [names]}
+        self.seen_by = {}           # mid of my private message -> name who read it
+        self.typing, self.last_typing = {}, 0.0
+        self.blurred, self.unread, self.divider_shown = False, 0, False
+        self.receipts, self.pending_seen = True, []
+        self.reply_to = None
+        self.public_url = self.ws_url if self.verify_ca else None
+        self.theme_name = "midnight"
+
+    # ------------------------------------------------------------ layout
+    def compose(self) -> ComposeResult:
+        with Vertical(id="root"):
+            with Horizontal(id="topbar"):
+                yield Static(id="brand")
+                yield Static("", id="p-new", classes="pill warn")
+                yield Static("", id="p-online", classes="pill info")
+                yield Static("", id="p-conn", classes="pill info")
+                yield Static("", id="p-lock", classes="pill info")
+            with Horizontal(id="body"):
+                with VerticalScroll(id="side"):
+                    yield Static(id="people")
+                    yield Static(id="security")
+                    yield Static(id="shortcuts")
+                with Vertical(id="main"):
+                    yield VerticalScroll(id="chat")
+                    yield Static(id="typing")
+                    with Vertical(id="composer-wrap"):
+                        yield Static(id="mode")
+                        with Horizontal(id="reply-bar"):
+                            yield Static("", id="reply-text")
+                            yield Button("✕", id="btn-cancel-reply", compact=True, flat=True)
+                        with Horizontal(id="composer"):
+                            yield Button(ICONS["attach"], id="btn-attach", classes="comp-btn", compact=True,
+                                         tooltip="File & Folder Manager (Ctrl+F)")
+                            yield Button(ICONS["code"], id="btn-code", classes="comp-btn", compact=True,
+                                         tooltip="Paste code snippet")
+                            yield Input(placeholder="Message everyone...   (@ for private, / for commands)",
+                                        id="input", suggester=Complete(self))
+                            yield Button(ICONS["send"], id="btn-send", classes="comp-btn comp-send", compact=True,
+                                         tooltip="Send message")
+            yield Footer()
+        with Container(id="splash"):
+            yield Static(id="splash-card")
+
+    def on_mount(self):
+        self.w_chat = self.query_one("#chat", VerticalScroll)
+        self.w_people = self.query_one("#people", Static)
+        self.w_security = self.query_one("#security", Static)
+        self.w_mode = self.query_one("#mode", Static)
+        self.w_typing = self.query_one("#typing", Static)
+        self.w_input = self.query_one("#input", Input)
+        self.w_splash = self.query_one("#splash")
+        try:
+            name = (IDENTITY_DIR / "theme").read_text().strip()
+            if name in THEMES:
+                self.apply_theme_vars(name)
+        except OSError:
+            pass
+        self.w_input.disabled = True
+        self.render_chrome()
+        self.items.append({"k": "welcome"})
+        self.render_item(self.items[0])
+        self.set_timer(1.6, self.min_splash_over)
+        self.set_timer(7.0, self.close_splash)
+        self.set_interval(0.8, self.tick)
+        self.run_worker(self.listen(), group="listen", exclusive=True)
+
+    def render_chrome(self):
+        self.render_splash()
+        self.refresh_top()
+        self.render_people()
+        self.render_security()
+        self.render_shortcuts()
+        self.update_mode(self.w_input.value)
+
+    def _section_head(self, t: Text, title: str):
+        t.append(f"{title}\n", style=f"bold {T['faint']}")
+        t.append("─" * 28 + "\n", style=T["edge"])
+
+    def render_security(self):
+        t = Text()
+        self._section_head(t, "SECURITY")
+        t.append("Cipher  ", style=T["faint"])
+        if self.gkey:
+            t.append("ChaCha20-Poly1305\n", style=T["green"])
+        else:
+            t.append("Plaintext (no pw)\n", style=T["amber"])
+        t.append("DM Key  ", style=T["faint"])
+        t.append(f"X25519 · {fingerprint(self.pub)[:9]}\n", style=T["accent"])
+        t.append("Link    ", style=T["faint"])
+        if self.scheme == "wss" and self.verify_ca:
+            t.append("CA-Verified WSS\n", style=T["green"])
+        elif self.scheme == "wss":
+            t.append("Pinned LAN TLS\n", style=T["green"])
+        else:
+            t.append("Local WS\n", style=T["amber"])
+        t.append("Reach   ", style=T["faint"])
+        if self.public_url or self.verify_ca:
+            t.append("Anywhere (Internet)", style=T["green"])
+        else:
+            t.append("Local Network", style=T["muted"])
+        self.w_security.update(t)
+
+    def render_shortcuts(self):
+        s = Text()
+        self._section_head(s, "SHORTCUTS")
+        for k, v in [("hello", "everyone"), ("@name", "private msg"), (f"{ICONS['attach']} / ^F", "files & folders"),
+                     (ICONS["code"], "paste code"), (f"{ICONS['react']} / {ICONS['reply']}", "react / reply"),
+                     ("/theme", "colors"), ("/invite", "invite link"), ("Tab", "autocomplete"), ("F1", "about")]:
+            pad = " " * max(1, 10 - cell_len(k))
+            s.append(f"{k}{pad}", style=T["accent"])
+            s.append(f"{v}\n", style=T["muted"])
+        s.rstrip()
+        self.query_one("#shortcuts", Static).update(s)
+
+    # ------------------------------------------------------------ splash
+    def render_splash(self):
+        icon = {"ok": ("✔", T["green"]), "warn": ("!", T["amber"]), "wait": ("…", T["accent"]),
+                "fail": ("✖", T["red"])}
+        fp = self.tls_fp or ""
+        short = " ".join(fp[i:i + 4] for i in range(0, 12, 4)).upper()
+        if self.scheme == "ws":
+            tls_ok = "TLS is off (ws://)"
+            tls_warn = "TLS is off (ws://)"
+        elif self.verify_ca:
+            tls_ok = "TLS secured · verified CA certificate (HTTPS/WSS)"
+            tls_warn = "TLS is off"
+        else:
+            tls_ok = f"TLS secured · server fingerprint {short}" + (" (first visit, saved)" if self.tls_new else " (matches saved)")
+            tls_warn = "TLS is off (TERMCHAT_NO_TLS=1)"
+        tls = {"wait": "Securing the connection (TLS)", "fail": "TLS check failed",
+               "warn": tls_warn, "ok": tls_ok}
+        labels = {
+            "keys": "Identity key ready",
+            "tls": tls[self.steps["tls"]],
+            "connect": {"wait": f"Connecting to {self.display_addr}", "ok": f"Connected to {self.display_addr}",
+                        "fail": f"Could not reach {self.display_addr}, retrying"}[self.steps["connect"]],
+            "crypto": "Group chat encrypted with your team password" if self.gkey
+                      else "No team password: group chat NOT encrypted",
+        }
+        t = Text(justify="center")
+        t.append(logo_text())
+        t.append("\nPrivate team chat that lives in your terminal\n", style=f"bold {T['text']}")
+        t.append("end-to-end encrypted · works over any network · blind relay · zero accounts\n\n", style=T["muted"])
+        for key in ("keys", "tls", "connect", "crypto"):
+            ch, col = icon[self.steps[key]]
+            line = Text(justify="left")
+            line.append(f"  {ch} ", style=f"bold {col}")
+            line.append(labels[key] + "\n", style=T["text"])
+            t.append(line)
+        t.append("\nTeam RAEV  ·  Ram · Aradhya · Ekta · Vedica\n", style=T["faint"])
+        t.append("press any key to continue", style=T["faint"])
+        self.query_one("#splash-card", Static).update(t)
+
+    def min_splash_over(self):
+        self.min_splash_done = True
+        if self.steps["connect"] == "ok" or self.fatal:
+            self.close_splash()
+
+    def close_splash(self):
+        if not self.splash_open:
+            return
+        self.splash_open = False
+        self.w_splash.display = False
+        self.w_input.disabled = False
+        self.w_input.focus()
+
+    def on_key(self, event):
+        if self.splash_open:
+            event.stop()
+            event.prevent_default()
+            self.close_splash()
+
+    # ------------------------------------------------------------ focus (for "new messages" + receipts)
+    def on_app_blur(self, event=None):
+        self.blurred = True
+
+    def on_app_focus(self, event=None):
+        self.blurred = False
+        self.unread, self.divider_shown = 0, False
+        self.refresh_top()
+        for mid, frm in self.pending_seen:
+            self.send_seen(mid, frm)
+        self.pending_seen = []
+
+    # ------------------------------------------------------------ top bar / sidebar / mode line
+    def set_pill(self, wid, text, kind):
+        w = self.query_one(wid, Static)
+        w.update(text)
+        w.set_classes(f"pill {kind}")
+
+    def refresh_top(self):
+        brand = Text.assemble(("◆ TermChat", f"bold {T['accent']}"), ("   #team-chat", f"bold {T['text']}"),
+                              (f"   ·  {self.username} @ {self.display_addr}", T["faint"]))
+        self.query_one("#brand", Static).update(brand)
+        new = self.query_one("#p-new", Static)
+        new.display = self.unread > 0
+        new.update(f"{self.unread} new")
+        self.set_pill("#p-online", f"{len(self.online)} online", "info")
+        if self.conn == "ok":
+            text, kind = "● CONNECTED", "ok"
+        elif self.conn == "bad":
+            text, kind = "● REJECTED" if self.fatal else "● DISCONNECTED", "bad"
+        else:
+            text, kind = ("● RECONNECTING" + (f" ({self.attempt})" if self.attempt > 1 else "")
+                          if self.was_joined or self.attempt else "● CONNECTING"), "warn"
+        self.set_pill("#p-conn", text, kind)
+        if self.gkey:
+            self.set_pill("#p-lock", "◆ E2E", "ok")
+        else:
+            self.set_pill("#p-lock", "▲ UNENCRYPTED", "warn")
+
+    def render_people(self):
+        t = Text()
+        self._section_head(t, "TEAM")
+        on = sorted(self.online)
+        off = sorted(set(self.keys) - self.online)
+        if not on and not off:
+            t.append("waiting for server...", style=T["faint"])
+        for u in on:
+            t.append("● ", style=T["green"])
+            if u == self.username:
+                t.append(u, style=f"bold {color_for(u)}")
+                t.append("  you", style=T["faint"])
+            else:
+                t.append(u, style=Style(color=color_for(u), bold=True, underline=False,
+                                        meta={"@click": f"app.dm_user({u!r})"}))
+            t.append("\n")
+        if off:
+            t.append("\n" if on else "")
+            t.append("offline\n", style=f"bold {T['faint']}")
+            for u in off:
+                t.append("○ ", style=T["faint"])
+                t.append(u + "\n", style=Style(color=T["faint"], underline=False,
+                                               meta={"@click": f"app.dm_user({u!r})"}))
+        if len(self.keys) > 1:
+            t.append("\nclick a name to DM", style=f"italic {T['faint']}")
+        t.rstrip()
+        self.w_people.update(t)
+
+    def update_mode(self, value):
+        inp = self.w_input
+        inp.remove_class("mode-private", "mode-cmd")
+        t = Text()
+        if self.conn != "ok" and self.was_joined or self.fatal:
+            t.append("OFFLINE  ", style=f"bold {T['red']}")
+            t.append("you can't send until you reconnect" if not self.fatal else "the server rejected this connection",
+                     style=T["muted"])
+        elif value.startswith("@"):
+            inp.add_class("mode-private")
+            name = value[1:].split(" ", 1)[0].lower()
+            if not name:
+                t.append("PRIVATE  ", style=f"bold {T['violet']}")
+                t.append("type a name, then your message", style=T["muted"])
+            elif name in self.keys:
+                t.append("PRIVATE → ", style=f"bold {T['violet']}")
+                t.append(name, style=f"bold {color_for(name)}")
+                t.append("   end-to-end encrypted", style=T["green"])
+                if name not in self.online:
+                    t.append(f"  ·  {name} is offline, delivered when they return", style=T["amber"])
+            else:
+                matches = [u for u in sorted(self.keys) if u.startswith(name) and u != self.username]
+                if matches:
+                    t.append("PRIVATE  ", style=f"bold {T['violet']}")
+                    t.append(f"press Tab to complete @{matches[0]}", style=T["muted"])
+                else:
+                    t.append(f"No user named '{name}' has joined yet", style=T["red"])
+        elif value.startswith("/"):
+            inp.add_class("mode-cmd")
+            t.append("COMMAND  ", style=f"bold {T['amber']}")
+            t.append("/code /paste /send /react /theme /invite /who /fp /clear /help /quit", style=T["muted"])
+        else:
+            t.append("TO EVERYONE  ", style=f"bold {T['accent']}")
+            if self.gkey:
+                t.append("encrypted with the team password", style=T["green"])
+            else:
+                t.append("not encrypted (no team password)", style=T["amber"])
+        self.w_mode.update(t)
+
+    def on_input_changed(self, event: Input.Changed):
+        v = event.value
+        self.update_mode(v)
+        if v and not v.startswith(("/", "@")) and self.joined and time.time() - self.last_typing > 2.5:
+            self.last_typing = time.time()
+            self.run_worker(self.send_json({"type": "typing"}), group="net")
+
+    def tick(self):
+        now = time.time()
+        self.typing = {n: ts for n, ts in self.typing.items() if now - ts < 3.5}
+        names = sorted(self.typing)
+        if not names:
+            text = ""
+        elif len(names) == 1:
+            text = f"{names[0]} is typing…"
+        elif len(names) == 2:
+            text = f"{names[0]} and {names[1]} are typing…"
+        else:
+            text = f"{len(names)} people are typing…"
+        self.w_typing.update(Text(text, style=f"italic {T['faint']}"))
+
+    # ------------------------------------------------------------ transcript rendering
+    def push(self, spec):
+        self.items.append(spec)
+        del self.items[:-400]
+        self.render_item(spec)
+        for old in list(self.w_chat.children)[:-400]:
+            old.remove()
+        self.refresh_top()
+        self.call_after_refresh(self.w_chat.scroll_end, animate=False)
+
+    def reaction_line(self, mid):
+        r = self.reactions.get(mid)
+        if not r:
+            return None
+        t = Text()
+        for emoji, names in r.items():
+            mine = self.username in names
+            t.append(f" {emoji} {len(names)} ", style=f"bold {T['accent']} on {T['code']}" if mine
+                     else f"{T['muted']} on {T['code']}")
+            t.append(" ")
+        return t
+
+    def render_reply_quote(self, reply_hdr, is_private=False):
+        bar_col = T["violet"] if is_private else T["accent"]
+        q = Text()
+        q.append("┃ ", style=f"bold {bar_col} on {T['code']}")
+        q.append(f"↩ {reply_hdr['by']}\n", style=f"bold {color_for(reply_hdr['by'])} on {T['code']}")
+        q.append("┃ ", style=f"bold {bar_col} on {T['code']}")
+        q.append(reply_hdr["q"], style=f"{T['muted']} on {T['code']}")
+        return q
+
+    def build_chat(self, d):
+        text, tag = self.read_group(d)
+        mine = d["name"] == self.username
+        head = Text()
+        head.append("You" if mine else d["name"], style=f"bold {T['accent'] if mine else color_for(d['name'])}")
+        head.append(f"  {hhmm(d)}", style=T["faint"])
+        if tag == "(enc)":
+            head.append("  ◆", style=T["green"])
+        elif tag == "(plain)":
+            head.append("  ▲ unencrypted", style=T["amber"])
+        parts = []
+        snippet = ""
+        if tag == "(locked)":
+            parts.append(Text("Can't decrypt: wrong or missing team password", style=f"italic {T['red']}"))
+            cls = "locked"
+        else:
+            reply_hdr, clean_text = decode_reply(text)
+            if reply_hdr:
+                parts.append(self.render_reply_quote(reply_hdr, is_private=False))
+            parts += body_parts(clean_text, None if mine else self.username)
+            snippet = make_snippet(clean_text)
+            cls = "mine" if mine else "theirs"
+            if not mine and re.search(rf"(?<!\w)@{re.escape(self.username)}\b", clean_text, re.I):
+                cls += " mention"
+        rl = self.reaction_line(d.get("mid"))
+        if rl:
+            parts.append(rl)
+        return head, Group(*parts), cls, mine, tag != "(locked)", snippet
+
+    def build_private(self, d):
+        text, tag = self.read_private(d)
+        mine = d["frm"] == self.username
+        head = Text()
+        if mine:
+            head.append("You", style=f"bold {T['accent']}")
+            head.append(" → ", style=T["violet"])
+            head.append(d["to"], style=f"bold {color_for(d['to'])}")
+        else:
+            head.append(d["frm"], style=f"bold {color_for(d['frm'])}")
+            head.append(" → you", style=T["violet"])
+        head.append("  PRIVATE", style=f"bold {T['violet']}")
+        head.append(f"  {hhmm(d)}", style=T["faint"])
+        if tag == "(enc)":
+            head.append("  ◆", style=T["green"])
+        parts = []
+        snippet = ""
+        if tag == "(locked)":
+            parts.append(Text("Can't decrypt this message (key mismatch)", style=f"italic {T['red']}"))
+            cls = "locked"
+        else:
+            reply_hdr, clean_text = decode_reply(text)
+            if reply_hdr:
+                parts.append(self.render_reply_quote(reply_hdr, is_private=True))
+            parts += body_parts(clean_text)
+            snippet = make_snippet(clean_text)
+            cls = f"private {'mine' if mine else 'theirs'}"
+        rl = self.reaction_line(d.get("mid"))
+        if rl:
+            parts.append(rl)
+        if mine:
+            foot = Text()
+            if d.get("queued"):
+                foot.append(f"{d['to']} is offline: delivered when they come online", style=f"italic {T['amber']}")
+            elif d.get("mid") in self.seen_by:
+                foot.append("✓✓ seen", style=T["green"])
+            else:
+                foot.append("✓ delivered", style=T["faint"])
+            parts.append(foot)
+        return head, Group(*parts), cls, mine, tag != "(locked)", snippet
+
+    def mount_row(self, widget, side):
+        row = Horizontal(widget, classes=f"row {side}")
+        self.w_chat.mount(row)
+        return row
+
+    def render_item(self, s):
+        k = s["k"]
+        if k == "chat":
+            d = s["d"]
+            head, body, cls, mine, can_act, snippet = self.build_chat(d)
+            mid = d.get("mid")
+            bub = MessageBox(head, body, classes=f"b {cls}", mid=mid, author=d["name"],
+                             snippet=snippet, peer=None, can_act=can_act)
+            self.mount_row(bub, "right" if mine else "left")
+            if mid is not None:
+                self.bubbles[mid] = (bub, s)
+            return
+        if k == "private":
+            d = s["d"]
+            head, body, cls, mine, can_act, snippet = self.build_private(d)
+            mid = d.get("mid")
+            peer = d["to"] if mine else d["frm"]
+            bub = MessageBox(head, body, classes=f"b {cls}", mid=mid, author=d["frm"],
+                             snippet=snippet, peer=peer, can_act=can_act)
+            self.mount_row(bub, "right" if mine else "left")
+            if mid is not None:
+                self.bubbles[mid] = (bub, s)
+        elif k == "system":
+            text = s["text"]
+            if text.startswith("---"):
+                text = "──  " + text.strip("- ") + "  ──"
+            self.w_chat.mount(Static(Text(text), classes="sys"))
+        elif k == "divider":
+            self.w_chat.mount(Static(Text("──  new messages  ──"), classes="divider"))
+        elif k == "error":
+            self.mount_row(Bubble(Text.assemble(("✖ ", f"bold {T['red']}"), (s["text"], T["text"])), classes="b err"), "left")
+        elif k == "info":
+            t = Text.assemble((s["title"] + "\n", f"bold {T['amber']}"))
+            for i, line in enumerate(s["lines"]):
+                for text, col in line:
+                    t.append(text, style=T.get(col, col))
+                if i < len(s["lines"]) - 1:
+                    t.append("\n")
+            self.mount_row(Bubble(t, classes="b info"), "left")
+        elif k == "file":
+            t = Text()
+            t.append(s["title"], style=f"bold {T['green']}")
+            t.append(f"  {s['sub']}  ◆\n", style=T["muted"])
+            t.append(s["name"], style=f"bold {T['text']}")
+            if s.get("extra"):
+                t.append("\n" + s["extra"], style=T["faint"])
+            self.mount_row(Bubble(t, classes="b file"), s.get("side", "left"))
+        elif k == "welcome":
+            t = Text()
+            t.append(logo_text())
+            t.append(f"\nWelcome, {self.username}\n", style=f"bold {T['accent']}")
+            t.append("100% private end-to-end encryption · chat across any network, anywhere.\n\n", style=T["muted"])
+            for a, b in [("hello team", "message everyone"), ("@name hi", "private message (or click a name)"),
+                         (f"{ICONS['react']} / {ICONS['reply']}", "react or reply in each message header"),
+                         (f"{ICONS['attach']} or Ctrl+F", "send file or folder")]:
+                pad = " " * max(1, 19 - cell_len(a))
+                t.append(f"  {a}{pad}", style=T["accent"])
+                t.append(b + "\n", style=T["muted"])
+            t.rstrip()
+            self.mount_row(Bubble(t, classes="b welcome"), "center")
+
+    def add_system(self, text):
+        self.push({"k": "system", "text": text})
+
+    def add_error(self, text):
+        self.push({"k": "error", "text": text})
+
+    def add_info(self, title, lines):
+        """lines: list of lines, each a list of (text, theme-color-name) pieces."""
+        self.push({"k": "info", "title": title, "lines": lines})
+
+    async def rebuild_chat(self):
+        await self.w_chat.remove_children()
+        self.bubbles.clear()
+        for s in self.items:
+            self.render_item(s)
+        self.call_after_refresh(self.w_chat.scroll_end, animate=False)
+
+    def refresh_bubble(self, mid):
+        e = self.bubbles.get(mid)
+        if not e:
+            return
+        bub, s = e
+        body = (self.build_chat(s["d"]) if s["k"] == "chat" else self.build_private(s["d"]))[1]
+        if isinstance(bub, MessageBox):
+            bub.update_body(body)
+        else:
+            bub.update(body)
+
+    # ------------------------------------------------------------ networking
+    async def send_json(self, obj):
+        if self.ws:
+            try:
+                await self.ws.send(json.dumps(obj))
+            except Exception:
+                pass
+
+    def send_seen(self, mid, frm):
+        self.run_worker(self.send_json({"type": "seen", "mid": mid, "to": frm}), group="net")
+
+    async def listen(self):
+        """Connect, and keep reconnecting (1s, 2s, 4s, 8s...) until the server rejects us."""
+        while not self.fatal:
+            self.joined = False
+            try:
+                await self.session()
+            except asyncio.CancelledError:
+                raise
+            except NoMatches:
+                return                      # the screen is gone: the app is shutting down
+            except ssl.SSLError as e:
+                self.steps["tls"] = "fail"
+                reason = f"TLS certificate verification failed for {self.display_addr}: {e}"
+            except OSError:
+                if self.host in ("localhost", "127.0.0.1", "::1"):
+                    reason = f"Can't reach {self.display_addr}. Start the server in another terminal: python termchat.py server"
+                elif self.verify_ca:
+                    reason = f"Can't reach {self.display_addr}. Check your internet connection and verify the server/tunnel is running"
+                else:
+                    reason = f"Can't reach {self.display_addr}. Make sure the server is running and reachable (use the wss:// internet link if on different networks)"
+            except Exception as e:
+                reason = f"Connection problem: {e}"
+            else:
+                reason = "Connection lost"
+            self.ws = None
+            if self.fatal or not self.is_running:
+                break
+            lost_after_join = self.joined
+            self.attempt = 1 if lost_after_join else self.attempt + 1
+            self.conn = "wait"
+            self.steps["connect"] = "fail"
+            self.render_splash()
+            self.refresh_top()
+            self.update_mode(self.w_input.value)
+            self.w_input.placeholder = "Reconnecting...  (you can keep typing commands)"
+            if lost_after_join or self.attempt == 1:
+                self.add_error(reason.rstrip(".?") + (". Reconnecting..." if lost_after_join else ". Retrying..."))
+            await asyncio.sleep(min(8, 2 ** min(self.attempt - 1, 3)))
+        self.conn = "bad"
+        self.refresh_top()
+        self.update_mode(self.w_input.value)
+        self.w_input.placeholder = "Disconnected. Press Ctrl+Q to quit."
+        if self.min_splash_done:
+            self.close_splash()
+
+    async def session(self):
+        kw = {}
+        if self.scheme == "wss":
+            if self.verify_ca:
+                kw["ssl"] = ssl.create_default_context()
+            else:
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE          # we pin the certificate fingerprint instead
+                kw["ssl"] = ctx
+
+        async def _open(url: str, conn_kw: dict):
+            async with connect(url, max_size=MAX_WS, open_timeout=20, **conn_kw) as ws:
+                if self.scheme == "wss":
+                    if self.verify_ca:
+                        self.tls_fp, self.tls_new = None, False
+                    else:
+                        fp = server_fingerprint(ws)
+                        status = pin_check(f"{self.host}:{self.port}", fp) if fp else "changed"
+                        if status == "changed":
+                            self.fatal = True
+                            self.steps["tls"] = "fail"
+                            self.render_splash()
+                            self.add_error("SERVER IDENTITY CHANGED. This may be an attacker, or the host reinstalled. "
+                                           "If you trust it, delete ~/.termchat/known_servers.json and reconnect.")
+                            return
+                        self.tls_fp, self.tls_new = fp, status == "new"
+                    self.steps["tls"] = "ok"
+                    self.render_splash()
+                self.ws = ws
+                await ws.send(json.dumps({"type": "join", "name": self.username, "pub": self.pub}))
+                async for raw in ws:
+                    d = json.loads(raw)
+                    if not self.joined and d.get("type") == "users":
+                        self.on_joined()
+                    self.handle(d)
+
+        if self.scheme == "wss" and self.host in ("localhost", "127.0.0.1", "::1"):
+            try:
+                await _open(self.ws_url, kw)
+            except (ssl.SSLError, ConnectionResetError, EOFError, InvalidMessage):
+                if self.joined:
+                    raise
+                self.scheme = "ws"
+                host_part = f"[{self.host}]" if ":" in self.host else self.host
+                self.ws_url = f"ws://{host_part}:{self.port}{self.path}"
+                self.display_addr = self.ws_url
+                self.steps["tls"] = "warn"
+                self.render_splash()
+                self.render_security()
+                self.refresh_top()
+                await _open(self.ws_url, {})
+        else:
+            await _open(self.ws_url, kw)
+
+    def on_joined(self):
+        self.joined = True
+        self.attempt = 0
+        self.conn, self.steps["connect"] = "ok", "ok"
+        self.w_input.placeholder = "Message everyone...   (@ for a private message, / for commands)"
+        self.render_splash()
+        self.render_security()
+        self.refresh_top()
+        self.update_mode(self.w_input.value)
+        if self.was_joined:
+            self.add_system("Reconnected")
+            self.notify("You are back online.", title="Reconnected", timeout=3)
+        self.was_joined = True
+        if self.min_splash_done:
+            self.close_splash()
+
+    # ---- incoming ----
+    def read_group(self, d):
+        """-> (text, tag)"""
+        if d.get("ct"):
+            if not self.gkey:
+                return "", "(locked)"
+            try:
+                return unseal(self.gkey, d["ct"]), "(enc)"
+            except Exception:
+                return "", "(locked)"
+        return d.get("text", ""), "(plain)" if self.gkey else ""
+
+    def read_private(self, d):
+        peer = d["to"] if d["frm"] == self.username else d["frm"]
+        if d.get("ct") and peer in self.keys:
+            try:
+                return unseal(dm_key(self.priv, self.keys[peer]), d["ct"]), "(enc)"
+            except Exception:
+                return "", "(locked)"
+        return "", "(locked)"
+
+    def note_unread(self):
+        if self.blurred:
+            self.unread += 1
+            if not self.divider_shown:
+                self.divider_shown = True
+                self.push({"k": "divider"})
+            self.refresh_top()
+
+    def handle(self, d):
+        t = d.get("type")
+        if t == "chat":
+            mid = d.get("mid")
+            if mid is not None:
+                if ("c", mid) in self.seen_ids:
+                    return
+                self.seen_ids.add(("c", mid))
+                self.group_log.append((mid, d["name"]))
+            mine = d["name"] == self.username
+            self.typing.pop(d["name"], None)
+            text, tag = self.read_group(d)
+            live = time.time() - (d.get("ts") or 0) < 30
+            if not mine:
+                self.note_unread()
+                if live and tag != "(locked)" and re.search(rf"(?<!\w)@{re.escape(self.username)}\b", text, re.I):
+                    self.bell()
+                    self.notify(f"{d['name']} mentioned you", title="Mention", timeout=4)
+            self.push({"k": "chat", "d": d})
+        elif t == "private":
+            mid = d.get("mid")
+            if mid is not None:
+                if ("p", mid) in self.seen_ids:
+                    return
+                self.seen_ids.add(("p", mid))
+            mine = d["frm"] == self.username
+            if mine and d.get("queued"):
+                self.notify(f"{d['to']} is offline. Your message is saved and will be delivered later.",
+                            title="Queued", timeout=4)
+            if not mine:
+                self.note_unread()
+                if time.time() - (d.get("ts") or 0) < 30:
+                    self.bell()
+                if mid is not None and self.receipts:
+                    if self.blurred:
+                        self.pending_seen.append((mid, d["frm"]))
+                    else:
+                        self.send_seen(mid, d["frm"])
+            self.push({"k": "private", "d": d})
+        elif t == "system":
+            text = d["text"]
+            if self.was_joined and (text in ("--- recent group messages ---", "--- end of history ---")
+                                    or text == f"{self.username} joined"):
+                return
+            self.add_system(text)
+        elif t == "file":
+            self.receive_file(d)
+        elif t == "users":
+            self.keys = d.get("keys", {})
+            self.online = set(d["users"])
+            self.render_people()
+            self.refresh_top()
+        elif t == "server_info":
+            self.public_url = d.get("public_url") or (self.ws_url if self.verify_ca else None)
+            self.render_security()
+        elif t == "reactions":
+            for k, v in d.get("data", {}).items():
+                self.reactions[int(k)] = v
+                self.refresh_bubble(int(k))
+        elif t == "dm_react":
+            mid = int(d.get("mid", 0))
+            emoji = d.get("emoji", "")
+            frm = d.get("frm", "")
+            if mid and emoji and frm:
+                who = self.reactions.setdefault(mid, {}).setdefault(emoji, [])
+                if frm in who:
+                    who.remove(frm)
+                else:
+                    who.append(frm)
+                if not who:
+                    del self.reactions[mid][emoji]
+                self.refresh_bubble(mid)
+        elif t == "seen":
+            self.seen_by[d["mid"]] = d["frm"]
+            self.refresh_bubble(d["mid"])
+        elif t == "typing":
+            self.typing[d["name"]] = time.time()
+        elif t == "error":
+            if not self.joined and "already online" not in d["text"]:
+                self.fatal = True
+            self.add_error(d["text"])
+
+    def receive_file(self, d):
+        sender = d.get("frm", "?")
+        try:
+            if d.get("to"):
+                key = dm_key(self.priv, self.keys[sender])
+            elif self.gkey:
+                key = self.gkey
+            else:
+                raise ValueError("no team password")
+            header, _, data = unseal_bytes(key, d["ct"]).partition(b"\n")
+            meta = json.loads(header)
+            kind = meta.get("kind", "file")
+            fname = Path(meta["f"].replace("\\", "/")).name
+            if fname in ("", ".", ".."):
+                fname = "folder" if kind == "dir" else "file"
+        except Exception:
+            self.add_error(f"{sender} sent a file I could not decrypt (wrong password or key)")
+            return
+        RECEIVE_DIR.mkdir(parents=True, exist_ok=True)
+        scope = "privately" if d.get("to") else "to everyone"
+        if kind == "dir":
+            dest = RECEIVE_DIR / fname
+            n = 1
+            while dest.exists():
+                dest = RECEIVE_DIR / f"{fname}_{n}"
+                n += 1
+            try:
+                file_count = extract_folder_safe(data, dest)
+            except Exception as e:
+                self.add_error(f"Could not extract folder from {sender}: {e}")
+                return
+            self.note_unread()
+            self.bell()
+            self.push({"k": "file", "title": "FOLDER RECEIVED", "sub": f"from {sender} {scope}",
+                       "name": f"{ICONS['folder']} {dest.name}/  ({file_count} files · {len(data) // 1024 + 1} KB)",
+                       "extra": f"extracted in {dest}"})
+            self.notify(f"Folder {dest.name}/ ({file_count} files) from {sender}", title="Folder received", timeout=5)
+            return
+
+        dest = RECEIVE_DIR / fname
+        n = 1
+        while dest.exists():                       # never overwrite
+            dest = RECEIVE_DIR / f"{Path(fname).stem}_{n}{Path(fname).suffix}"
+            n += 1
+        dest.write_bytes(data)
+        self.note_unread()
+        self.bell()
+        self.push({"k": "file", "title": "FILE RECEIVED", "sub": f"from {sender} {scope}",
+                   "name": f"{dest.name}  ({len(data) // 1024 + 1} KB)", "extra": f"saved in {dest}"})
+        self.notify(f"{dest.name} from {sender}", title="File received", timeout=5)
+
+    # ---- outgoing ----
+    def clear_reply(self):
+        self.reply_to = None
+        try:
+            self.query_one("#reply-bar").remove_class("show")
+        except NoMatches:
+            pass
+
+    def start_reply(self, mid: int, author: str, snippet: str, peer: str | None = None):
+        self.reply_to = {"mid": mid, "author": author, "snippet": snippet, "peer": peer}
+        bar = self.query_one("#reply-bar")
+        lbl = self.query_one("#reply-text", Static)
+        prefix = f"@{peer} · " if peer else ""
+        lbl.update(Text.assemble(("↩ Replying to ", f"bold {T['accent']}"),
+                                 (f"{prefix}{author}: ", f"bold {color_for(author)}"),
+                                 (f"“{snippet}”", T["muted"])))
+        bar.add_class("show")
+        if peer and not self.w_input.value.lower().startswith(f"@{peer} "):
+            self.w_input.value = f"@{peer} "
+            self.w_input.cursor_position = len(self.w_input.value)
+        self.w_input.focus()
+
+    async def send_group(self, text):
+        if self.reply_to and self.reply_to.get("peer") is None:
+            text = encode_reply(text, self.reply_to)
+            self.clear_reply()
+        if len(text.encode()) > MAX_TEXT_BYTES:
+            self.add_error(f"Message too long ({len(text.encode())} bytes, max {MAX_TEXT_BYTES}). Use /send for big files")
+        elif self.gkey:
+            await self.ws.send(json.dumps({"type": "chat", "ct": seal(self.gkey, text)}))
+        else:
+            await self.ws.send(json.dumps({"type": "chat", "text": text}))
+
+    async def send_file(self, target, path_str):
+        p = Path(str(path_str).strip().strip('"').strip("'")).expanduser()
+        if not p.exists():
+            self.add_error(f"File or folder not found: {p}")
+            return
+        if target and target not in self.online:
+            self.add_error(f"'{target}' is offline. Files can only be sent to people who are online")
+            return
+        if not target and not self.gkey:
+            self.add_error("Set a team password to send to everyone, or use /send @name path")
+            return
+        key = dm_key(self.priv, self.keys[target]) if target else self.gkey
+        who = f"@{target}" if target else "everyone"
+        if p.is_dir():
+            try:
+                zip_bytes, file_count, _ = pack_folder(p)
+            except ValueError as e:
+                self.add_error(str(e))
+                return
+            raw = json.dumps({"f": p.name, "kind": "dir", "count": file_count}).encode() + b"\n" + zip_bytes
+            msg = {"type": "file", "ct": seal_bytes(key, raw)}
+            if target:
+                msg["to"] = target
+            await self.ws.send(json.dumps(msg))
+            self.push({"k": "file", "title": "FOLDER SENT", "sub": f"to {who}", "side": "right",
+                       "name": f"{ICONS['folder']} {p.name}/  ({file_count} files · {len(zip_bytes) // 1024 + 1} KB)"})
+            return
+        if not p.is_file():
+            self.add_error(f"Not a regular file or folder: {p}")
+            return
+        if p.stat().st_size > MAX_FILE_BYTES:
+            self.add_error("File too big (max 2 MB)")
+            return
+        raw = json.dumps({"f": p.name, "kind": "file"}).encode() + b"\n" + p.read_bytes()
+        msg = {"type": "file", "ct": seal_bytes(key, raw)}
+        if target:
+            msg["to"] = target
+        await self.ws.send(json.dumps(msg))
+        self.push({"k": "file", "title": "FILE SENT", "sub": f"to {who}", "side": "right",
+                   "name": f"{p.name}  ({p.stat().st_size // 1024 + 1} KB)"})
+
+    async def send_code_file(self, p: Path, lang: str | None = None):
+        if not p.is_file():
+            self.add_error(f"File not found: {p}")
+            return
+        try:
+            code = p.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            self.add_error("That doesn't look like a text file")
+            return
+        chosen_lang = (lang or LANGS.get(p.suffix.lower(), "text")).lower()
+        await self.send_snippet(p.name, chosen_lang, code)
+
+    async def send_snippet(self, name, lang, code):
+        code = code.rstrip("\n")
+        note = ""
+        while len((f"{name}\n```{lang}\n{code}\n```").encode()) > MAX_TEXT_BYTES and "\n" in code:
+            code = code.rsplit("\n", 1)[0]
+            note = "\n... (truncated)"
+        await self.send_group(f"{name}\n```{lang}\n{code}{note}\n```")
+
+    def after_paste(self, lang, code):
+        if code and code.strip() and self.joined:
+            self.run_worker(self.send_snippet("snippet", lang, code), group="net")
+
+    def show_fingerprints(self):
+        lines = [[(f"{u:<10}", color_for(u)), (fingerprint(k), "text")] for u, k in sorted(self.keys.items())]
+        lines.append([("Compare these with your teammate on a call. If they match, nobody tampered with the keys.", "faint")])
+        self.add_info("KEY FINGERPRINTS", lines)
+
+    async def apply_theme(self, name):
+        self.apply_theme_vars(name)
+        try:
+            IDENTITY_DIR.mkdir(parents=True, exist_ok=True)
+            (IDENTITY_DIR / "theme").write_text(name)
+        except OSError:
+            pass
+        self.refresh_css()
+        self.render_chrome()
+        await self.rebuild_chat()
+
+    def apply_theme_vars(self, name):
+        self.theme_name = name
+        T.clear()
+        T.update(THEMES[name])
+
+    async def on_button_pressed(self, event: Button.Pressed):
+        btn = event.button
+        if isinstance(btn, MsgButton):
+            if not self.joined:
+                self.add_error("Not connected to the server yet")
+                return
+            if btn.action_kind == "react":
+                active = {em for em, who in self.reactions.get(btn.msg_mid, {}).items() if self.username in who}
+
+                def on_pick(emoji, mid=btn.msg_mid, peer=btn.msg_peer):
+                    if emoji and self.joined:
+                        payload = {"type": "react", "mid": mid, "emoji": emoji}
+                        if peer:
+                            payload["to"] = peer
+                        self.run_worker(self.send_json(payload), group="net")
+                    if not self.splash_open:
+                        self.w_input.focus()
+
+                self.push_screen(ReactScreen(btn.msg_author, btn.msg_snippet, active), on_pick)
+            elif btn.action_kind == "reply":
+                self.start_reply(btn.msg_mid, btn.msg_author, btn.msg_snippet, btn.msg_peer)
+            return
+        bid = btn.id
+        if bid == "btn-attach":
+            self.action_open_files()
+        elif bid == "btn-code":
+            if self.joined:
+                def on_paste(code):
+                    self.after_paste("python", code)
+                    if not self.splash_open:
+                        self.w_input.focus()
+                self.push_screen(PasteScreen("python"), on_paste)
+            else:
+                self.add_error("Not connected yet")
+        elif bid == "btn-send":
+            val = self.w_input.value
+            self.w_input.value = ""
+            await self.submit_text(val)
+            if len(self.screen_stack) == 1 and not self.splash_open:
+                self.w_input.focus()
+        elif bid == "btn-cancel-reply":
+            self.action_cancel_reply()
+            if not self.splash_open:
+                self.w_input.focus()
+
+    async def on_input_submitted(self, event: Input.Submitted):
+        val = event.value
+        event.input.value = ""
+        await self.submit_text(val)
+
+    async def submit_text(self, raw_value: str):
+        text = raw_value.strip()
+        if not text:
+            return
+        cmd = text.split(maxsplit=1)[0].lower() if text.startswith("/") else ""
+        arg = text[len(cmd):].strip() if cmd else ""
+        if cmd == "/quit":
+            self.exit()
+        elif cmd in ("/help", "/about"):
+            self.action_about()
+        elif cmd == "/clear":
+            self.action_clear()
+        elif cmd == "/theme":
+            if arg.lower() in THEMES:
+                self.run_worker(self.apply_theme(arg.lower()), group="theme", exclusive=True)
+            else:
+                self.add_info("THEMES", [[(n + ("   (current)" if n == self.theme_name else ""), "accent")] for n in THEMES]
+                              + [[("Use:  /theme dracula", "faint")]])
+        elif cmd == "/receipts":
+            if arg.lower() in ("on", "off"):
+                self.receipts = arg.lower() == "on"
+            self.add_info("READ RECEIPTS", [[("sending read receipts: " + ("ON" if self.receipts else "OFF"), "text")],
+                                            [("/receipts on  or  /receipts off", "faint")]])
+        elif cmd == "/invite":
+            internet_addr = self.public_url or (self.ws_url if self.verify_ca else None)
+            lines = []
+            if internet_addr:
+                lines.append([("internet ", "faint"), (internet_addr, "accent")])
+                lines.append([("Share with teammates anywhere — any Wi-Fi or mobile data.", "faint")])
+            if not self.verify_ca:
+                host = lan_ip() if self.host in ("localhost", "127.0.0.1", "::1") else self.host
+                try:
+                    code = encode_invite(host, self.port)
+                    lines.append([("nearby   ", "faint"), (f"{code}  ({host}:{self.port})", "text")])
+                except ValueError:
+                    lines.append([("nearby   ", "faint"), (f"{host}:{self.port}", "text")])
+                if not internet_addr:
+                    lines.append([("Start with 'python termchat.py server' (with internet) to get a public wss:// link.", "faint")])
+            self.add_info("INVITE FRIENDS", lines)
+        elif cmd == "/paste":
+            if self.joined:
+                lang = (arg.split()[0] if arg else "text").lower()
+                self.push_screen(PasteScreen(lang), lambda code, lang=lang: self.after_paste(lang, code))
+            else:
+                self.add_error("Not connected yet")
+        elif not self.joined:
+            self.add_error("Not connected to the server (reconnecting...)")
+        elif cmd == "/who":
+            on, off = sorted(self.online), sorted(set(self.keys) - self.online)
+            self.add_info("WHO IS HERE", [[("online:  ", "green"), (", ".join(on) or "-", "text")],
+                                          [("offline: ", "faint"), (", ".join(off) or "-", "muted")]])
+        elif cmd == "/fp":
+            self.show_fingerprints()
+        elif cmd == "/react":
+            parts = arg.split()
+            if not parts:
+                self.add_info("REACT", [[("/react up   /react heart   /react laugh   /react fire   /react eyes   /react ok", "text")],
+                                        [("/react up 2  reacts to the 2nd latest message from someone else", "faint")]])
+            else:
+                emoji = EMOJI.get(parts[0].lower(), parts[0])
+                n = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
+                others = [m for m, nm in self.group_log if nm != self.username]
+                if len(emoji) > 4:
+                    self.add_error("Unknown reaction. Try: /react up")
+                elif len(others) < n or n < 1:
+                    self.add_error("No message to react to")
+                else:
+                    await self.ws.send(json.dumps({"type": "react", "mid": others[-n], "emoji": emoji}))
+        elif cmd == "/code":
+            parts = arg.split()
+            if not parts:
+                self.add_error("Usage: /code path/to/file.py")
+            else:
+                p = Path(parts[0].strip('"').strip("'")).expanduser()
+                await self.send_code_file(p, parts[1] if len(parts) > 1 else None)
+        elif cmd == "/send":
+            rest, target = arg, None
+            if rest.startswith("@"):
+                parts = rest[1:].split(maxsplit=1)
+                target, rest = parts[0].lower(), (parts[1] if len(parts) > 1 else "")
+            if not rest:
+                self.add_error("Usage: /send file_or_folder    or    /send @name file_or_folder")
+            else:
+                await self.send_file(target, rest)
+        elif text.startswith("@"):
+            parts = text[1:].split(maxsplit=1)
+            if len(parts) < 2:
+                self.add_error("Usage: @name your message")
+            elif parts[0].lower() not in self.keys:
+                self.add_error(f"Unknown user '{parts[0]}' (nobody with that name has joined yet)")
+            else:
+                to = parts[0].lower()
+                body = parts[1]
+                if self.reply_to and self.reply_to.get("peer") == to:
+                    body = encode_reply(body, self.reply_to)
+                    self.clear_reply()
+                if len(body.encode()) > MAX_TEXT_BYTES:
+                    self.add_error(f"Message too long (max {MAX_TEXT_BYTES} bytes)")
+                else:
+                    ct = seal(dm_key(self.priv, self.keys[to]), body)
+                    await self.ws.send(json.dumps({"type": "private", "to": to, "ct": ct}))
+        elif cmd:
+            self.add_error("Unknown command. Press F1 for help")
+        else:
+            await self.send_group(text)
+
+    # ------------------------------------------------------------ actions
+    def action_about(self):
+        self.push_screen(AboutScreen())
+
+    def action_keys(self):
+        if self.keys:
+            self.show_fingerprints()
+
+    def action_cancel_reply(self):
+        self.clear_reply()
+
+    def action_dm_user(self, name: str):
+        if name == self.username:
+            return
+        self.w_input.value = f"@{name} "
+        self.w_input.cursor_position = len(self.w_input.value)
+        self.w_input.focus()
+
+    def action_open_files(self):
+        if not self.joined:
+            self.add_error("Not connected yet")
+            return
+
+        def on_pick(res):
+            if res:
+                kind, path, target = res
+                if kind in ("file", "folder"):
+                    self.run_worker(self.send_file(target, str(path)), group="net")
+                elif kind == "code":
+                    self.run_worker(self.send_code_file(path), group="net")
+            if not self.splash_open:
+                self.w_input.focus()
+
+        self.push_screen(FilePickerScreen(Path.cwd(), sorted(self.online), self.username, bool(self.gkey)), on_pick)
+
+    def action_clear(self):
+        self.items.clear()
+        self.bubbles.clear()
+        self.group_log.clear()
+        self.w_chat.remove_children()
+        self.refresh_top()
+
+    def action_complete(self):
+        try:
+            self.w_input.action_cursor_right()
+        except Exception:
+            pass
+
+    def on_resize(self, event):
+        self.query_one("#side").display = event.size.width >= 90
+
+
+if __name__ == "__main__":
+    raw_host = sys.argv[1] if len(sys.argv) > 1 else "localhost"
+    if len(sys.argv) >= 3 and "://" in raw_host and not sys.argv[2].isdigit():
+        port = None
+        name = sys.argv[2]
+        password = sys.argv[3] if len(sys.argv) > 3 else os.environ.get("TERMCHAT_PASSWORD", "")
+    else:
+        port = sys.argv[2] if len(sys.argv) > 2 else ("443" if "://" in raw_host else "8765")
+        name = sys.argv[3] if len(sys.argv) > 3 else input("Your name: ")
+        password = sys.argv[4] if len(sys.argv) > 4 else os.environ.get("TERMCHAT_PASSWORD", "")
+    ChatApp(raw_host, port, name, password).run()
