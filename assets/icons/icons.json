@@ -5,7 +5,7 @@
   },
   "attach": {
     "svg": "assets/icons/attach.svg",
-    "glyph": "\u2295"
+    "glyph": "+"
   },
   "code": {
     "svg": "assets/icons/code.svg",
@@ -106,5 +106,17 @@
     "glyph": "\u2714",
     "label": "Done",
     "color": "#10b981"
+  },
+  "mic": {
+    "svg": "assets/icons/mic.svg",
+    "glyph": "\ud83c\udf99"
+  },
+  "play": {
+    "svg": "assets/icons/play.svg",
+    "glyph": "\u25b6"
+  },
+  "emoji": {
+    "svg": "assets/icons/emoji.svg",
+    "glyph": "\ud83d\ude00"
   }
 }

@@ -249,6 +249,37 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                             await pilot.pause(0.15)
                             self.assertEqual(app.theme_name, "dracula")
 
+                            # Emoji/icon picker inserts chosen icon into composer #input
+                            await pilot.click("#btn-emoji")
+                            await pilot.pause(0.1)
+                            await pilot.click("#em-0-0")
+                            await pilot.pause(0.1)
+                            self.assertIn("😀", app.w_input.value)
+                            app.w_input.value = ""
+
+                            # Encrypted voice note relay -> VoicePlayButton rendered on sender & decrypted by bob
+                            import wave as _wave
+                            wav_p = Path(tp) / "sample.wav"
+                            with _wave.open(str(wav_p), "wb") as wf:
+                                wf.setnchannels(1)
+                                wf.setsampwidth(2)
+                                wf.setframerate(16000)
+                                wf.writeframes(b"\x00\x00" * 16000)
+                            await app.send_voice_note(None, wav_p, 1.0)
+                            await pilot.pause(0.1)
+                            self.assertTrue(len(list(app.query(ui_client.VoicePlayButton))) >= 1)
+                            bob_voice = False
+                            for _ in range(25):
+                                pkt = json.loads(await asyncio.wait_for(bws.recv(), timeout=2))
+                                if pkt.get("type") == "file":
+                                    raw = ui_client.unseal_bytes(app.gkey, pkt["ct"])
+                                    hdr, payload = raw.split(b"\n", 1)
+                                    meta = json.loads(hdr.decode())
+                                    if meta.get("kind") == "voice" and len(payload) > 44:
+                                        bob_voice = True
+                                        break
+                            self.assertTrue(bob_voice)
+
                             # Bob disconnects -> appears inside collapsible #btn-offline
                             await bws.close()
                             for _ in range(30):
@@ -300,6 +331,27 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                 os.environ.pop("TERMCHAT_NO_TLS", None)
                 if old_home is not None:
                     os.environ["HOME"] = old_home
+
+
+class VoiceAndIconTests(unittest.TestCase):
+    def test_voice_duration_and_svg_assets(self):
+        import wave
+        import voice
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "tone.wav"
+            with wave.open(str(p), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(b"\x00\x00" * 32000)  # 2.0 seconds
+            self.assertAlmostEqual(voice.wav_duration(p), 2.0, places=2)
+            self.assertEqual(voice.fmt_duration(2.0), "0:02")
+            self.assertEqual(voice.fmt_duration(65.0), "1:05")
+        icons_dir = Path(__file__).resolve().parent.parent / "assets" / "icons"
+        for name in ("mic.svg", "play.svg", "emoji.svg", "icons.json"):
+            self.assertTrue((icons_dir / name).is_file(), f"missing {name}")
+        self.assertEqual(ui_client.DEFAULT_ICONS["attach"], "+")
+        self.assertEqual(ui_client.DEFAULT_ICONS["mic"], "🎙")
 
 
 if __name__ == "__main__":

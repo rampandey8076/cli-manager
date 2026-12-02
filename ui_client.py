@@ -18,6 +18,7 @@ import os
 import re
 import ssl
 import sys
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -47,6 +48,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidMessage
 
 from invite import Endpoint, encode_invite, lan_ip, parse_address
+from voice import fmt_duration, play_audio_blocking, start_recording, stop_recording, wav_duration
 
 
 # ======================= crypto helpers =======================
@@ -166,9 +168,10 @@ REACTION_META = {
     "✔": ("Done", "#10b981"),
 }
 DEFAULT_ICONS = {
-    "logo": "◆", "attach": "⊕", "code": "</>", "send": "➤",
+    "logo": "◆", "attach": "+", "code": "</>", "send": "➤",
     "react": "☺", "reply": "↩", "file": "▫", "folder": "▤",
     "lock": "◆", "globe": "◈", "close": "✕", "check": "✔",
+    "mic": "🎙", "play": "▶", "emoji": "😀",
 }
 
 
@@ -631,6 +634,54 @@ class ConfirmDeleteScreen(ModalScreen):
         self.dismiss(False)
 
 
+SEND_EMOJIS = [
+    ("😀", "Grinning"), ("😂", "Laughing"), ("🥹", "Touched"), ("😍", "Love"),
+    ("😎", "Cool"), ("🤔", "Thinking"), ("🤯", "Mind blown"), ("🥳", "Party"),
+    ("👍", "Thumbs up"), ("👎", "Thumbs down"), ("👏", "Clap"), ("🙌", "Celebrate"),
+    ("🙏", "Thanks"), ("💪", "Strong"), ("🤝", "Deal"), ("✌️", "Peace"),
+    ("🔥", "Fire"), ("🚀", "Ship"), ("✨", "Sparkles"), ("💯", "100"),
+    ("❤️", "Heart"), ("💚", "Green heart"), ("🎉", "Tada"), ("👀", "Looking"),
+    ("✅", "Done"), ("❌", "No"), ("⚠️", "Warning"), ("🐛", "Bug"),
+    ("⚡", "Fast"), ("🧠", "Smart"), ("☕", "Coffee"), ("🎧", "Audio"),
+]
+
+
+class VoicePlayButton(Button):
+    def __init__(self, audio_path: Path, dur_str: str, **kwargs):
+        self.audio_path = audio_path
+        self.dur_str = dur_str
+        super().__init__(**kwargs)
+
+
+class EmojiSendScreen(ModalScreen):
+    """Pick any emoji/icon to insert into the message composer."""
+
+    BINDINGS = [Binding("escape", "cancel", "Close")]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="react-box"):
+            yield Static(Text("Send Icon / Emoji", style=f"bold {T['accent']}"), id="react-title")
+            yield Static(Text("Click any icon to insert into your message", style=T["muted"]), id="react-preview")
+            for row in range(0, len(SEND_EMOJIS), 4):
+                with Horizontal(classes="react-row"):
+                    for em, lbl in SEND_EMOJIS[row:row + 4]:
+                        yield Button(f"{em} {lbl}", id=f"em-{row}-{SEND_EMOJIS.index((em, lbl))}", classes="react-pick")
+            with Horizontal(id="react-foot"):
+                yield Button("Close", id="em-cancel", variant="default")
+
+    def on_button_pressed(self, event: Button.Pressed):
+        bid = event.button.id or ""
+        if bid == "em-cancel":
+            self.dismiss(None)
+            return
+        if bid.startswith("em-"):
+            idx = int(bid.rsplit("-", 1)[-1])
+            self.dismiss(SEND_EMOJIS[idx][0])
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
 class FilePickerScreen(ModalScreen):
     """Interactive File & Folder Manager to attach files, folders (.zip), or code snippets."""
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
@@ -940,13 +991,29 @@ Screen { background: $tc-bg; layers: base overlay; }
                     background: transparent; color: $tc-muted; border: none; }
 #btn-cancel-reply:hover { color: $tc-red; }
 
+#rec-bar { display: none; height: 1; background: $tc-bg; border-left: thick $tc-red;
+           padding: 0 1; margin-bottom: 0; align-vertical: middle; }
+#rec-bar.show { display: block; }
+#rec-text { width: 1fr; height: 1; color: $tc-red; text-style: bold; }
+.rec-btn { min-width: 8; width: auto; height: 1; padding: 0 1; margin-left: 1;
+           background: transparent; border: none; }
+#btn-rec-send { color: $tc-green; text-style: bold; }
+#btn-rec-send:hover { background: $tc-green 20%; }
+#btn-rec-cancel { color: $tc-muted; }
+#btn-rec-cancel:hover { color: $tc-red; }
+
 #composer { height: auto; align-vertical: middle; }
 .comp-btn { min-width: 5; width: auto; height: 3; padding: 0 1; margin-right: 1;
             background: $tc-bg; color: $tc-muted; border: round $tc-edge; content-align: center middle; }
 .comp-btn:hover { border: round $tc-accent; color: $tc-accent; background: $tc-accent 12%; }
 .comp-btn:focus { border: round $tc-edge; background: $tc-bg; color: $tc-accent; }
+.comp-mic { margin-right: 0; margin-left: 1; color: $tc-accent; }
+.comp-mic.recording { border: round $tc-red; color: $tc-red; background: $tc-red 15%; }
 .comp-send { margin-right: 0; margin-left: 1; color: $tc-green; }
 .comp-send:hover { border: round $tc-green; color: $tc-green; background: $tc-green 15%; }
+.voice-play { min-width: 14; width: auto; height: 1; padding: 0 2; margin-top: 1;
+              background: $tc-bg; color: $tc-green; border: none; text-style: bold; }
+.voice-play:hover { background: $tc-green 20%; color: $tc-green; }
 #input { width: 1fr; background: $tc-bg; border: round $tc-edge; color: $tc-text; }
 #input:focus { border: round $tc-accent; }
 #input.mode-private { border: round $tc-violet; }
@@ -969,6 +1036,7 @@ class ChatApp(App):
         Binding("f1", "about", "About"),
         Binding("f2", "keys", "Fingerprints"),
         Binding("ctrl+f", "open_files", "Files"),
+        Binding("ctrl+r", "toggle_voice", "Voice"),
         Binding("ctrl+l", "clear", "Clear"),
         Binding("escape", "cancel_reply", "Cancel reply", show=False),
         Binding("tab", "complete", "Autocomplete", show=False, priority=True),
@@ -1037,6 +1105,10 @@ class ChatApp(App):
         self._save_timer = None
         self._save_dirty = False
         self._last_typing_text = None
+        self.rec_proc = None
+        self.rec_path = None
+        self.rec_start = 0.0
+        self._rec_timer_tick = -1
 
     def _load_hidden_offline(self) -> set[str]:
         try:
@@ -1131,6 +1203,9 @@ class ChatApp(App):
             pass
 
     def on_unmount(self):
+        if self.rec_proc is not None:
+            stop_recording(self.rec_proc)
+            self.rec_proc = None
         if self._save_dirty:
             self._save_dirty = False
             self._write_local_state_now()
@@ -1159,13 +1234,21 @@ class ChatApp(App):
                         with Horizontal(id="reply-bar"):
                             yield Static("", id="reply-text")
                             yield Button("✕", id="btn-cancel-reply", compact=True, flat=True)
+                        with Horizontal(id="rec-bar"):
+                            yield Static("", id="rec-text")
+                            yield Button(f"{ICONS['send']} Send", id="btn-rec-send", classes="rec-btn", compact=True, flat=True)
+                            yield Button(f"{ICONS['close']} Cancel", id="btn-rec-cancel", classes="rec-btn", compact=True, flat=True)
                         with Horizontal(id="composer"):
                             yield Button(ICONS["attach"], id="btn-attach", classes="comp-btn", compact=True,
                                          tooltip="File & Folder Manager (Ctrl+F)")
                             yield Button(ICONS["code"], id="btn-code", classes="comp-btn", compact=True,
                                          tooltip="Paste code snippet")
+                            yield Button(ICONS["emoji"], id="btn-emoji", classes="comp-btn", compact=True,
+                                         tooltip="Send emoji / icon")
                             yield Input(placeholder="Message everyone...   (@ for private, / for commands)",
                                         id="input", suggester=Complete(self))
+                            yield Button(ICONS["mic"], id="btn-voice", classes="comp-btn comp-mic", compact=True,
+                                         tooltip="Record voice message (Ctrl+R)")
                             yield Button(ICONS["send"], id="btn-send", classes="comp-btn comp-send", compact=True,
                                          tooltip="Send message")
             yield Footer()
@@ -1475,6 +1558,16 @@ class ChatApp(App):
         if text != self._last_typing_text:
             self._last_typing_text = text
             self.w_typing.update(Text(text, style=f"italic {T['faint']}"))
+        if self.rec_proc is not None:
+            sec = int(now - self.rec_start)
+            if sec != self._rec_timer_tick:
+                self._rec_timer_tick = sec
+                try:
+                    self.query_one("#rec-text", Static).update(
+                        Text(f"● REC  {fmt_duration(sec)}   (click Send or press Ctrl+R)", style=f"bold {T['red']}")
+                    )
+                except NoMatches:
+                    pass
 
     # ------------------------------------------------------------ transcript rendering
     def push(self, spec):
@@ -1650,6 +1743,15 @@ class ChatApp(App):
             if s.get("extra"):
                 t.append("\n" + s["extra"], style=T["faint"])
             self.mount_row(Bubble(t, classes="b file"), s.get("side", "left"))
+        elif k == "voice":
+            t = Text()
+            t.append(f"{ICONS['mic']} VOICE MESSAGE", style=f"bold {T['green']}")
+            t.append(f"  {s['sub']}  ◆\n", style=T["muted"])
+            t.append(f"Duration {s['dur']}  ·  {s.get('kb', 1)} KB", style=T["text"])
+            p = Path(s["path"])
+            btn = VoicePlayButton(p, s["dur"], label=f"{ICONS['play']} Play {s['dur']}",
+                                  classes="voice-play", compact=True, flat=True)
+            self.mount_row(Vertical(Static(t), btn, classes="b file"), s.get("side", "left"))
         elif k == "welcome":
             t = Text()
             t.append(logo_text())
@@ -1657,7 +1759,9 @@ class ChatApp(App):
             t.append("100% private end-to-end encryption · chat across any network, anywhere.\n\n", style=T["muted"])
             for a, b in [("hello team", "message everyone"), ("@name hi", "private message (or click a name)"),
                          (f"{ICONS['react']} / {ICONS['reply']}", "react or reply in each message header"),
-                         (f"{ICONS['attach']} or Ctrl+F", "send file or folder")]:
+                         (f"{ICONS['attach']} or Ctrl+F", "send file or folder"),
+                         (f"{ICONS['mic']} or Ctrl+R", "record & send voice message"),
+                         (f"{ICONS['emoji']}", "pick & send any emoji or icon")]:
                 pad = " " * max(1, 19 - cell_len(a))
                 t.append(f"  {a}{pad}", style=T["accent"])
                 t.append(b + "\n", style=T["muted"])
@@ -2020,6 +2124,13 @@ class ChatApp(App):
         dest.write_bytes(data)
         self.note_unread()
         self.bell()
+        if meta.get("kind") == "voice":
+            dur = float(meta.get("dur") or wav_duration(dest))
+            dur_str = fmt_duration(dur)
+            self.push({"k": "voice", "sub": f"from {sender} {scope}",
+                       "dur": dur_str, "kb": len(data) // 1024 + 1, "path": str(dest)})
+            self.notify(f"Voice message ({dur_str}) from {sender}", title="Voice message", timeout=5)
+            return
         self.push({"k": "file", "title": "FILE RECEIVED", "sub": f"from {sender} {scope}",
                    "name": f"{dest.name}  ({len(data) // 1024 + 1} KB)", "extra": f"saved in {dest}"})
         self.notify(f"{dest.name} from {sender}", title="File received", timeout=5)
@@ -2100,6 +2211,120 @@ class ChatApp(App):
         self.push({"k": "file", "title": "FILE SENT", "sub": f"to {who}", "side": "right",
                    "name": f"{p.name}  ({p.stat().st_size // 1024 + 1} KB)"})
         self._save_local_state()
+
+    def _voice_target(self) -> str | None:
+        val = self.w_input.value.strip()
+        if val.startswith("@"):
+            name = val[1:].split(" ", 1)[0].lower()
+            if name in self.keys:
+                return name
+        return None
+
+    def _set_rec_ui(self, active: bool):
+        try:
+            bar = self.query_one("#rec-bar")
+            btn = self.query_one("#btn-voice", Button)
+            if active:
+                bar.add_class("show")
+                btn.add_class("recording")
+            else:
+                bar.remove_class("show")
+                btn.remove_class("recording")
+        except NoMatches:
+            pass
+
+    def action_toggle_voice(self):
+        if self.splash_open:
+            return
+        if self.rec_proc is not None:
+            self.finish_voice(send=True)
+            return
+        if not self.joined:
+            self.add_error("Not connected yet")
+            return
+        target = self._voice_target()
+        if not target and not self.gkey:
+            self.add_error("Set a team password to send voice to everyone, or type @name first")
+            return
+        voice_dir = IDENTITY_DIR / "sent_voice"
+        voice_dir.mkdir(parents=True, exist_ok=True)
+        out = voice_dir / f"voice_{int(time.time())}.wav"
+        try:
+            proc = start_recording(out)
+        except Exception as e:
+            self.add_error(f"Microphone unavailable: {e}")
+            return
+        self.rec_proc = proc
+        self.rec_path = out
+        self.rec_start = time.time()
+        self._rec_timer_tick = -1
+        self._set_rec_ui(True)
+        try:
+            self.query_one("#rec-text", Static).update(
+                Text("● REC  0:00   (click Send or press Ctrl+R)", style=f"bold {T['red']}")
+            )
+        except NoMatches:
+            pass
+
+    def finish_voice(self, send: bool):
+        proc = self.rec_proc
+        path = self.rec_path
+        elapsed = max(0.0, time.time() - self.rec_start)
+        self.rec_proc = None
+        self.rec_path = None
+        self._rec_timer_tick = -1
+        self._set_rec_ui(False)
+        stop_recording(proc)
+        if not send or not path or not path.exists() or path.stat().st_size <= 44:
+            if path and path.exists():
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            if send:
+                self.add_error("Voice recording was empty")
+            return
+        dur = wav_duration(path) or elapsed
+        target = self._voice_target()
+        self.run_worker(self.send_voice_note(target, path, dur), group="net")
+
+    async def send_voice_note(self, target: str | None, wav_path: Path, dur: float):
+        if not self.joined or not self.ws:
+            self.add_error("Not connected")
+            return
+        if target and target not in self.online:
+            self.add_error(f"'{target}' is offline. Voice messages can only be sent to people who are online")
+            return
+        if not target and not self.gkey:
+            self.add_error("Set a team password to send voice to everyone, or type @name first")
+            return
+        data = await asyncio.to_thread(wav_path.read_bytes)
+        if len(data) > MAX_FILE_BYTES:
+            self.add_error("Voice message too long (max 2 MB)")
+            return
+        key = dm_key(self.priv, self.keys[target]) if target else self.gkey
+        who = f"@{target}" if target else "everyone"
+        dur_str = fmt_duration(dur)
+        raw = json.dumps({"f": wav_path.name, "kind": "voice", "dur": round(dur, 2)}).encode() + b"\n" + data
+        msg = {"type": "file", "ct": seal_bytes(key, raw)}
+        if target:
+            msg["to"] = target
+        await self.ws.send(json.dumps(msg))
+        self.push({"k": "voice", "sub": f"to {who}", "side": "right",
+                   "dur": dur_str, "kb": len(data) // 1024 + 1, "path": str(wav_path)})
+        self._save_local_state()
+
+    async def play_voice_note(self, btn: VoicePlayButton):
+        if not btn.audio_path.exists():
+            self.add_error(f"Audio file missing: {btn.audio_path.name}")
+            return
+        btn.label = f"🔊 Playing {btn.dur_str}…"
+        try:
+            await asyncio.to_thread(play_audio_blocking, btn.audio_path)
+        except Exception as e:
+            self.add_error(f"Playback failed: {e}")
+        finally:
+            btn.label = f"{ICONS['play']} Play {btn.dur_str}"
 
     async def send_code_file(self, p: Path, lang: str | None = None):
         if not p.is_file():
@@ -2215,6 +2440,9 @@ class ChatApp(App):
 
                 self.push_screen(ConfirmDeleteScreen(btn.msg_snippet), on_del)
             return
+        if isinstance(btn, VoicePlayButton):
+            self.run_worker(self.play_voice_note(btn), group="audio")
+            return
         if isinstance(btn, OfflineActionButton):
             if btn.op == "dm":
                 self.action_dm_user(btn.target)
@@ -2247,6 +2475,26 @@ class ChatApp(App):
                 self.push_screen(PasteScreen("python"), on_paste)
             else:
                 self.add_error("Not connected yet")
+        elif bid == "btn-emoji":
+            def on_emoji(em):
+                if em:
+                    pos = self.w_input.cursor_position
+                    val = self.w_input.value
+                    self.w_input.value = val[:pos] + em + val[pos:]
+                    self.w_input.cursor_position = pos + len(em)
+                if not self.splash_open:
+                    self.w_input.focus()
+            self.push_screen(EmojiSendScreen(), on_emoji)
+        elif bid == "btn-voice":
+            self.action_toggle_voice()
+        elif bid == "btn-rec-send":
+            self.finish_voice(send=True)
+            if not self.splash_open:
+                self.w_input.focus()
+        elif bid == "btn-rec-cancel":
+            self.finish_voice(send=False)
+            if not self.splash_open:
+                self.w_input.focus()
         elif bid == "btn-send":
             val = self.w_input.value
             self.w_input.value = ""
