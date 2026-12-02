@@ -9,3 +9,12 @@ services:
     envVars:
       - key: TERMCHAT_NO_TLS
         value: "1"
+      # Note: Render's free plan uses an ephemeral filesystem; redeploys/restarts reset termchat_data.db.
+      # For persistent keys/history/inbox on a paid plan, attach a Render Disk at /var/data and set:
+      # - key: TERMCHAT_DATA
+      #   value: /var/data/termchat_data.json
+      # Optional security hardening:
+      # - key: TERMCHAT_ACCESS_TOKEN
+      #   sync: false
+      # - key: TERMCHAT_ADMIN_KEY
+      #   sync: false

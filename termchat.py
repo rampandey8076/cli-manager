@@ -69,10 +69,11 @@ def _auto_update():
         pass
 
 
-def _check_server_password(ep, pw_tag: str):
-    """Return False if server explicitly rejects pw_tag, True/None otherwise."""
+def _check_server_password(ep, password: str):
+    """Fetch per-server salt via hello->challenge, compute gkey, and check pw_tag. Returns (ok_or_None, gkey)."""
     import ssl
     from websockets.asyncio.client import connect
+    from crypto import group_key, pw_verify_tag
 
     async def _probe():
         kw = {}
@@ -84,16 +85,21 @@ def _check_server_password(ep, pw_tag: str):
                 ctx.check_hostname = False
                 ctx.verify_mode = ssl.CERT_NONE
                 kw["ssl"] = ctx
+        gkey = group_key(password) if password else None
         try:
             async with connect(ep.ws_url, open_timeout=2.0, **kw) as ws:
-                await ws.send(json.dumps({"type": "check_pw", "pw_tag": pw_tag}))
+                await ws.send(json.dumps({"type": "hello"}))
+                ch = json.loads(await asyncio.wait_for(ws.recv(), timeout=1.5))
+                if ch.get("type") == "challenge" and password:
+                    gkey = group_key(password, ch.get("salt", ""))
+                await ws.send(json.dumps({"type": "check_pw", "pw_tag": pw_verify_tag(gkey)}))
                 raw = await asyncio.wait_for(ws.recv(), timeout=1.5)
                 d = json.loads(raw)
                 if d.get("type") == "pw_check":
-                    return bool(d.get("ok"))
+                    return bool(d.get("ok")), gkey
         except Exception:
-            return None
-        return None
+            return None, gkey
+        return None, gkey
 
     return asyncio.run(_probe())
 
@@ -103,14 +109,16 @@ def join():
     cfg = load()
     default_no_tls = os.environ.get("TERMCHAT_NO_TLS") == "1"
     ep = None
-    if DEFAULT_SERVER_URL and "--ask-server" not in sys.argv:
+    env_server = os.environ.get("TERMCHAT_SERVER")
+    saved_host = env_server or (None if "--ask-server" in sys.argv else cfg.get("host"))
+    if saved_host:
         try:
-            ep = parse_address(DEFAULT_SERVER_URL, default_no_tls=default_no_tls)
+            ep = parse_address(saved_host, default_no_tls=default_no_tls)
             print(f"Server: {ep.display}")
         except ValueError:
             ep = None
     while ep is None:
-        raw = ask("Internet wss:// URL, invite code, or server address", cfg.get("host") or "localhost")
+        raw = ask("Internet wss:// URL, invite code, or server address", cfg.get("host") or DEFAULT_SERVER_URL)
         try:
             ep = parse_address(raw, default_no_tls=default_no_tls)
         except ValueError as e:
@@ -124,7 +132,7 @@ def join():
         if " " in name:
             print("Name can't contain spaces.")
     save({"host": ep.save_value, "name": name})
-    from ui_client import BAD_PASSWORD_EXIT, ChatApp, group_key, pw_verify_tag
+    from ui_client import BAD_PASSWORD_EXIT, ChatApp
 
     env_pw = os.environ.get("TERMCHAT_PASSWORD")
     for attempt in range(1, 4):
@@ -134,8 +142,8 @@ def join():
             password = getpass("Write password to enter (hidden, Enter = none): ")
         else:
             password = getpass(f"Write password to enter (attempt {attempt}/3): ")
-        gkey = group_key(password) if password else None
-        if _check_server_password(ep, pw_verify_tag(gkey)) is False:
+        ok, gkey = _check_server_password(ep, password)
+        if ok is False:
             if attempt < 3:
                 print("Wrong password. Please try again.")
                 continue

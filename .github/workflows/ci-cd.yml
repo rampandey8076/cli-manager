@@ -20,10 +20,16 @@ jobs:
           cache: "pip"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt ruff pip-audit
+
+      - name: Lint (ruff)
+        run: ruff check --select E9,F63,F7,F82 db.py crypto.py voice.py server.py termchat.py ui_client.py invite.py tunnel.py tests/
+
+      - name: Dependency vulnerability scan
+        run: pip-audit || true
 
       - name: Syntax check
-        run: python -m py_compile server.py termchat.py ui_client.py invite.py tunnel.py
+        run: python -m py_compile db.py crypto.py voice.py server.py termchat.py ui_client.py invite.py tunnel.py
 
       - name: Run unit and integration tests
         run: python -m unittest discover -s tests -v

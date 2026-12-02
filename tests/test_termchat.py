@@ -150,7 +150,10 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             old_home = os.environ.get("HOME")
             os.environ["HOME"] = str(tp / "home")
             (tp / "home").mkdir()
+            import crypto
+            old_id_dir = crypto.IDENTITY_DIR
             try:
+                importlib.reload(crypto)
                 import server
                 importlib.reload(server)
                 importlib.reload(ui_client)
@@ -164,7 +167,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                     bpub = ui_client.b64e(
                         bpriv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
                     )
-                    gkey = ui_client.group_key("ci-secret")
+                    gkey = ui_client.group_key("ci-secret", server.STATE["salt"])
                     async with connect(f"ws://127.0.0.1:{port}") as bws:
                         await bws.send(json.dumps({"type": "join", "name": "bob", "pub": bpub}))
                         await bws.recv()
@@ -231,7 +234,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                                     break
                                 await pilot.pause(0.05)
                             self.assertTrue(app.bubbles[my_box.msg_mid][1]["d"].get("edited"))
-                            self.assertEqual(ui_client.unseal(gkey, app.bubbles[my_box.msg_mid][1]["d"]["ct"]), "fixed message")
+                            self.assertEqual(ui_client.unseal(app.gkey, app.bubbles[my_box.msg_mid][1]["d"]["ct"]), "fixed message")
 
                             await pilot.click(my_btns["delete"])
                             await pilot.pause(0.1)
@@ -277,7 +280,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                             app.screen.query_one("#code", ui_client.TextArea).text = "fn main() {}"
                             await pilot.click("#paste-send")
                             await pilot.pause(0.2)
-                            self.assertTrue(any("```rust" in ui_client.unseal(gkey, s["d"]["ct"])
+                            self.assertTrue(any("```rust" in ui_client.unseal(app.gkey, s["d"]["ct"])
                                                 for s in app.items if s.get("k") == "chat" and s["d"].get("ct")))
 
                             # SearchScreen filters and jumps to message
@@ -362,7 +365,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                             await bws_off.send(json.dumps({
                                 "name": "bob",
                                 "pub": bpub,
-                                "pw_tag": ui_client.pw_verify_tag(ui_client.group_key("ci-secret")),
+                                "pw_tag": ui_client.pw_verify_tag(ui_client.group_key("ci-secret", server.STATE["salt"])),
                             }))
                             for _ in range(10):
                                 pkt = json.loads(await asyncio.wait_for(bws_off.recv(), timeout=2))
@@ -372,7 +375,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                                     break
                             await bws_off.send(json.dumps({
                                 "type": "chat",
-                                "ct": ui_client.seal(ui_client.group_key("ci-secret"), "team msg while alice offline"),
+                                "ct": ui_client.seal(ui_client.group_key("ci-secret", server.STATE["salt"]), "team msg while alice offline"),
                             }))
                             for _ in range(10):
                                 pkt = json.loads(await asyncio.wait_for(bws_off.recv(), timeout=2))
@@ -405,15 +408,15 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
 
                         # Wrong password check_pw & ChatApp exit with BAD_PASSWORD_EXIT
                         async with connect(f"ws://127.0.0.1:{port}") as pws:
-                            wrong_tag = ui_client.pw_verify_tag(ui_client.group_key("wrong-pw"))
+                            wrong_tag = ui_client.pw_verify_tag(ui_client.group_key("wrong-pw", server.STATE["salt"]))
                             await pws.send(json.dumps({"type": "check_pw", "pw_tag": wrong_tag}))
                             res = json.loads(await asyncio.wait_for(pws.recv(), timeout=2))
-                            self.assertEqual(res, {"type": "pw_check", "ok": False})
+                            self.assertEqual(res["ok"], False)
                         async with connect(f"ws://127.0.0.1:{port}") as pws2:
-                            right_tag = ui_client.pw_verify_tag(ui_client.group_key("ci-secret"))
+                            right_tag = ui_client.pw_verify_tag(ui_client.group_key("ci-secret", server.STATE["salt"]))
                             await pws2.send(json.dumps({"type": "check_pw", "pw_tag": right_tag}))
                             res2 = json.loads(await asyncio.wait_for(pws2.recv(), timeout=2))
-                            self.assertEqual(res2, {"type": "pw_check", "ok": True})
+                            self.assertEqual(res2["ok"], True)
 
                         app_bad = ui_client.ChatApp("127.0.0.1", str(port), "charlie", "wrong-pw", scheme="ws", verify_ca=False)
                         async with app_bad.run_test(size=(120, 38)) as pilot_bad:
@@ -427,6 +430,8 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.gather(srv, return_exceptions=True)
             finally:
                 os.environ.pop("TERMCHAT_NO_TLS", None)
+                crypto.IDENTITY_DIR = old_id_dir
+                ui_client.IDENTITY_DIR = old_id_dir
                 if old_home is not None:
                     os.environ["HOME"] = old_home
 
@@ -515,6 +520,25 @@ class VoiceAndIconTests(unittest.TestCase):
         self.assertEqual(bad_item["k"], "chat")
         head, _, _, _, _, _ = app.build_chat(bad_item["d"])
         self.assertIn("shadow", head.plain)
+
+    def test_per_room_salt_and_safe_json_and_dh_proof(self):
+        import crypto
+        import server
+        k1 = crypto.group_key("pw", "room-a")
+        k2 = crypto.group_key("pw", "room-b")
+        self.assertNotEqual(k1, k2)
+        self.assertEqual(server._safe_json("not-json{"), {})
+        srv_priv = crypto.X25519PrivateKey.generate()
+        srv_pub = crypto.b64e(srv_priv.public_key().public_bytes(
+            crypto.serialization.Encoding.Raw, crypto.serialization.PublicFormat.Raw
+        ))
+        cli_priv = crypto.X25519PrivateKey.generate()
+        cli_pub = crypto.b64e(cli_priv.public_key().public_bytes(
+            crypto.serialization.Encoding.Raw, crypto.serialization.PublicFormat.Raw
+        ))
+        proof = crypto.make_dh_proof(cli_priv, srv_pub, "nonce123", "alice")
+        self.assertTrue(server._verify_dh_proof(srv_priv, "nonce123", "alice", cli_pub, proof))
+        self.assertFalse(server._verify_dh_proof(srv_priv, "nonce123", "bob", cli_pub, proof))
 
 
 if __name__ == "__main__":

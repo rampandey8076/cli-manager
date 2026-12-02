@@ -8,8 +8,10 @@ All of it stays encrypted. The connection itself is protected with TLS
 (a self-signed certificate is created on first run; clients pin its fingerprint).
 """
 import asyncio
+import base64
 from contextlib import AsyncExitStack
 import hashlib
+import hmac
 import inspect
 import json
 import os
@@ -31,6 +33,7 @@ if __name__ == "__main__":
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.x509.oid import NameOID
 from websockets.asyncio.server import serve, broadcast
 from websockets.exceptions import ConnectionClosed
@@ -52,8 +55,11 @@ KEYS = {}         # name -> public key                        (everyone who ever
 HISTORY = []      # last group messages (JSON strings)
 INBOX = {}        # name -> [JSON strings] waiting for an offline user
 REACTIONS = {}    # str(mid) -> {emoji: [names]}   (only for messages still in HISTORY)
-STATE = {"next": 1, "pw_tag": ""}
+STATE = {"next": 1, "pw_tag": "", "salt": os.urandom(16).hex()}
 PUBLIC_URL = {"url": None}
+ADMIN_KEY = os.environ.get("TERMCHAT_ADMIN_KEY", "")
+ACCESS_TOKEN = os.environ.get("TERMCHAT_ACCESS_TOKEN", "")
+_SAVE_TASK: asyncio.Task | None = None
 MAX_LEN = 24000
 MAX_FILE = 4_000_000
 MAX_HISTORY = 200
@@ -95,15 +101,35 @@ def load():
         REACTIONS.update(d.get("reactions", {}))
         STATE["next"] = int(d.get("next", 1))
         STATE["pw_tag"] = str(d.get("pw_tag", ""))
+        if d.get("salt"):
+            STATE["salt"] = str(d["salt"])
     except Exception as e:
         print(f"Could not read database ({e}); starting fresh.")
 
 
-def save():
+def save_now():
     try:
-        get_db().save_all(KEYS, HISTORY, INBOX, REACTIONS, STATE["next"], STATE["pw_tag"])
+        get_db().save_all(KEYS, HISTORY, INBOX, REACTIONS, STATE["next"], STATE["pw_tag"], STATE["salt"])
     except OSError as e:
         print(f"Warning: could not save data ({e}).")
+
+
+def save():
+    """Debounced non-blocking SQLite save on the asyncio event loop."""
+    global _SAVE_TASK
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        save_now()
+        return
+    if _SAVE_TASK is not None and not _SAVE_TASK.done():
+        return
+
+    async def _flush():
+        await asyncio.sleep(0.25)
+        await asyncio.to_thread(save_now)
+
+    _SAVE_TASK = loop.create_task(_flush())
 
 
 CLOUD_ENV_KEYS = ("RENDER", "RAILWAY_ENVIRONMENT", "FLY_APP_NAME", "KOYEB_APP_NAME")
@@ -163,14 +189,42 @@ def find_user(name):
     return None
 
 
+def _safe_json(raw: str) -> dict:
+    try:
+        d = json.loads(raw)
+        return d if isinstance(d, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _verify_dh_proof(srv_priv: X25519PrivateKey, nonce: str, name: str, pub_b64: str, proof: str) -> bool:
+    try:
+        cli_pub = X25519PublicKey.from_public_bytes(base64.b64decode(pub_b64))
+        shared = srv_priv.exchange(cli_pub)
+        expected = hashlib.sha256(shared + nonce.encode() + name.encode()).hexdigest()
+        return hmac.compare_digest(expected, proof)
+    except Exception:
+        return False
+
+
 async def handler(ws):
     name = None
     try:
         data = json.loads(await ws.recv())
+        srv_priv = None
+        nonce = ""
+        if data.get("type") == "hello":
+            srv_priv = X25519PrivateKey.generate()
+            srv_pub = base64.b64encode(
+                srv_priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+            ).decode()
+            nonce = os.urandom(16).hex()
+            await ws.send(pack(type="challenge", srv_pub=srv_pub, nonce=nonce, salt=STATE["salt"]))
+            data = json.loads(await ws.recv())
         if data.get("type") == "check_pw":
             pw_tag = str(data.get("pw_tag", ""))[:64]
             ok = (not STATE["pw_tag"]) or (pw_tag == STATE["pw_tag"])
-            await ws.send(pack(type="pw_check", ok=ok))
+            await ws.send(pack(type="pw_check", ok=ok, salt=STATE["salt"]))
             return
         name = str(data.get("name", "")).strip().lower()[:20]
         pub = str(data.get("pub", ""))[:200]
@@ -179,6 +233,13 @@ async def handler(ws):
         if not name or " " in name or not pub:
             await ws.send(pack(type="error", text="Invalid name (no spaces) or missing key."))
             return
+        if ACCESS_TOKEN and not hmac.compare_digest(str(data.get("token", "")), ACCESS_TOKEN):
+            await ws.send(pack(type="error", text="Invalid server access token."))
+            return
+        if srv_priv is not None:
+            if not _verify_dh_proof(srv_priv, nonce, name, pub, str(data.get("proof", ""))):
+                await ws.send(pack(type="error", text="Handshake key verification failed."))
+                return
         if STATE["pw_tag"] and pw_tag != STATE["pw_tag"]:
             await ws.send(pack(type="error", code="bad_password", text="Wrong team password."))
             return
@@ -376,7 +437,7 @@ async def handler(ws):
                         if to in INBOX:
                             INBOX[to] = [
                                 rm for rm in INBOX[to]
-                                if not (json.loads(rm).get("mid") == mid and json.loads(rm).get("frm") == name)
+                                if not (_safe_json(rm).get("mid") == mid and _safe_json(rm).get("frm") == name)
                             ]
                             if not INBOX[to]:
                                 INBOX.pop(to, None)
@@ -405,7 +466,10 @@ async def handler(ws):
             elif kind == "users":
                 await ws.send(users_msg())
 
-            elif kind == "remove_offline":                 # remove offline user(s) from saved roster
+            elif kind == "remove_offline":                 # host-only: remove offline user(s) from saved roster
+                if not ADMIN_KEY or not hmac.compare_digest(str(data.get("admin_key", "")), ADMIN_KEY):
+                    await ws.send(pack(type="error", text="Only the server host can remove offline users from the roster."))
+                    continue
                 changed = False
                 if data.get("all"):
                     for u in [k for k in list(KEYS) if not find_user(k)]:

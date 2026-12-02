@@ -75,7 +75,8 @@ class ServerDB:
                 reactions = d.get("reactions", {})
                 next_mid = int(d.get("next", 1))
                 pw_tag = str(d.get("pw_tag", ""))
-                self.save_all(keys, history, inbox, reactions, next_mid, pw_tag)
+                salt = str(d.get("salt", ""))
+                self.save_all(keys, history, inbox, reactions, next_mid, pw_tag, salt)
                 return {
                     "keys": keys,
                     "history": history,
@@ -83,6 +84,7 @@ class ServerDB:
                     "reactions": reactions,
                     "next": next_mid,
                     "pw_tag": pw_tag,
+                    "salt": salt,
                 }
             except Exception:
                 pass
@@ -93,14 +95,15 @@ class ServerDB:
             "reactions": reactions,
             "next": int(meta.get("next", 1)),
             "pw_tag": str(meta.get("pw_tag", "")),
+            "salt": str(meta.get("salt", "")),
         }
 
-    def save_all(self, keys: dict, history: list[str], inbox: dict, reactions: dict, next_mid: int, pw_tag: str):
+    def save_all(self, keys: dict, history: list[str], inbox: dict, reactions: dict, next_mid: int, pw_tag: str, salt: str = ""):
         with self.conn:
             self.conn.execute("DELETE FROM meta")
             self.conn.executemany(
                 "INSERT INTO meta(k, v) VALUES (?, ?)",
-                [("next", str(next_mid)), ("pw_tag", pw_tag)],
+                [("next", str(next_mid)), ("pw_tag", pw_tag), ("salt", salt)],
             )
             self.conn.execute("DELETE FROM keys")
             self.conn.executemany("INSERT INTO keys(name, pub) VALUES (?, ?)", list(keys.items()))

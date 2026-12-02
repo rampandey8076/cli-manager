@@ -47,111 +47,27 @@ from textual.widgets import Button, DirectoryTree, Footer, Input, Static, TextAr
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidMessage
 
-from invite import Endpoint, encode_invite, lan_ip, parse_address
+from crypto import (
+    BAD_PASSWORD_EXIT,
+    IDENTITY_DIR,
+    b64d,
+    b64e,
+    dm_key,
+    fingerprint,
+    group_key,
+    load_identity,
+    make_dh_proof,
+    pin_check,
+    pw_verify_tag,
+    seal,
+    seal_bytes,
+    server_fingerprint,
+    unseal,
+    unseal_bytes,
+)
 from db import ClientDB
+from invite import Endpoint, encode_invite, lan_ip, parse_address
 from voice import fmt_duration, play_audio_blocking, start_playback, start_recording, stop_playback, stop_recording, wav_duration
-
-
-# ======================= crypto helpers =======================
-def b64e(b):
-    return base64.b64encode(b).decode()
-
-
-def b64d(s):
-    return base64.b64decode(s)
-
-
-def group_key(password):
-    """Team password -> 32-byte key (scrypt)."""
-    return Scrypt(salt=b"termchat-team-v1", length=32, n=2**14, r=8, p=1).derive(password.encode())
-
-
-BAD_PASSWORD_EXIT = 42
-
-
-def pw_verify_tag(gkey: bytes | None) -> str:
-    if not gkey:
-        return ""
-    return hashlib.sha256(b"termchat-pw-verify-v1" + gkey).hexdigest()[:32]
-
-
-def seal_bytes(key, data):
-    nonce = os.urandom(12)
-    return b64e(nonce + ChaCha20Poly1305(key).encrypt(nonce, data, None))
-
-
-def unseal_bytes(key, token):
-    raw = b64d(token)
-    return ChaCha20Poly1305(key).decrypt(raw[:12], raw[12:], None)
-
-
-def seal(key, plaintext):
-    return seal_bytes(key, plaintext.encode())
-
-
-def unseal(key, token):
-    return unseal_bytes(key, token).decode()
-
-
-def dm_key(my_private, peer_pub_b64):
-    """X25519 key exchange -> shared 32-byte key only the two users can compute."""
-    shared = my_private.exchange(X25519PublicKey.from_public_bytes(b64d(peer_pub_b64)))
-    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"termchat-dm-v1").derive(shared)
-
-
-def fingerprint(pub_b64):
-    h = hashes.Hash(hashes.SHA256())
-    h.update(b64d(pub_b64))
-    d = h.finalize().hex()[:16]
-    return " ".join(d[i:i + 4] for i in range(0, 16, 4))
-
-
-IDENTITY_DIR = Path.home() / ".termchat"             # your permanent private key + settings live here
-
-
-def load_identity(name):
-    """Same name -> same key every time, so offline messages can always be decrypted."""
-    safe = re.sub(r"[^a-z0-9_-]", "_", name.lower())
-    path = IDENTITY_DIR / f"identity_{safe}.key"
-    try:
-        IDENTITY_DIR.mkdir(parents=True, exist_ok=True)
-        if path.exists():
-            return X25519PrivateKey.from_private_bytes(b64d(path.read_text().strip()))
-        priv = X25519PrivateKey.generate()
-        raw = priv.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
-                                 serialization.NoEncryption())
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(b64e(raw))
-        return priv
-    except OSError:
-        return X25519PrivateKey.generate()          # could not save: temporary key
-
-
-def pin_check(hostport, fp):
-    """Trust-on-first-use for the server's TLS certificate. -> 'new' | 'ok' | 'changed'."""
-    path = IDENTITY_DIR / "known_servers.json"
-    try:
-        known = json.loads(path.read_text())
-    except Exception:
-        known = {}
-    old = known.get(hostport)
-    if old is None:
-        known[hostport] = fp
-        try:
-            IDENTITY_DIR.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(known))
-        except OSError:
-            pass
-        return "new"
-    return "ok" if old == fp else "changed"
-
-
-def server_fingerprint(ws):
-    tr = getattr(ws, "transport", None)
-    obj = tr.get_extra_info("ssl_object") if tr else None
-    der = obj.getpeercert(binary_form=True) if obj else None
-    return hashlib.sha256(der).hexdigest() if der else None
 
 
 RECEIVE_DIR = Path.home() / "TermChat_received"     # received files are saved here
@@ -1477,7 +1393,9 @@ class ChatApp(App):
         self.priv = load_identity(self.username)
         self.pub = b64e(self.priv.public_key().public_bytes(
             serialization.Encoding.Raw, serialization.PublicFormat.Raw))
-        self.gkey = gkey if gkey is not None else (group_key(password) if password else None)
+        self._password = password
+        self.legacy_gkey = group_key(password) if password else None
+        self.gkey = gkey if gkey is not None else self.legacy_gkey
         self.keys = {}              # every registered user -> public key (from server)
         self.online = set()
         self.conn = "wait"          # wait | ok | bad
@@ -2419,8 +2337,24 @@ class ChatApp(App):
                     self.steps["tls"] = "ok"
                     self.render_splash()
                 self.ws = ws
-                await ws.send(json.dumps({"type": "join", "name": self.username, "pub": self.pub,
-                                          "pw_tag": pw_verify_tag(self.gkey), "since_mid": self.max_mid}))
+                await ws.send(json.dumps({"type": "hello"}))
+                ch_raw = await asyncio.wait_for(ws.recv(), timeout=4.0)
+                ch = json.loads(ch_raw)
+                proof = ""
+                if ch.get("type") == "challenge":
+                    salt = ch.get("salt", "")
+                    if self._password and salt:
+                        self.gkey = group_key(self._password, salt)
+                    proof = make_dh_proof(self.priv, ch["srv_pub"], ch["nonce"], self.username)
+                await ws.send(json.dumps({
+                    "type": "join",
+                    "name": self.username,
+                    "pub": self.pub,
+                    "proof": proof,
+                    "pw_tag": pw_verify_tag(self.gkey),
+                    "token": os.environ.get("TERMCHAT_ACCESS_TOKEN", ""),
+                    "since_mid": self.max_mid,
+                }))
                 async for raw in ws:
                     d = json.loads(raw)
                     if not self.joined and d.get("type") == "users":
@@ -2466,12 +2400,14 @@ class ChatApp(App):
     def read_group(self, d):
         """-> (text, tag)"""
         if d.get("ct"):
-            if not self.gkey:
-                return "", "(locked)"
-            try:
-                return unseal(self.gkey, d["ct"]), "(enc)"
-            except Exception:
-                return "", "(locked)"
+            for key in (self.gkey, self.legacy_gkey):
+                if not key:
+                    continue
+                try:
+                    return unseal(key, d["ct"]), "(enc)"
+                except Exception:
+                    pass
+            return "", "(locked)"
         return d.get("text", ""), "(plain)" if self.gkey else ""
 
     def read_private(self, d):
@@ -3373,6 +3309,12 @@ class ChatApp(App):
         except Exception:
             pass
 
+    def _safe_db_search(self, query: str):
+        try:
+            return self._get_db().search_messages(query)
+        except Exception:
+            return []
+
     def action_search_chat(self, initial_query: str = ""):
         def on_jump(mid):
             if mid is not None:
@@ -3380,7 +3322,7 @@ class ChatApp(App):
             if not self.splash_open:
                 self.w_input.focus()
         self.push_screen(
-            SearchScreen(self._searchable_entries(), initial_query, search_fn=self._get_db().search_messages),
+            SearchScreen(self._searchable_entries(), initial_query, search_fn=self._safe_db_search),
             on_jump,
         )
 
