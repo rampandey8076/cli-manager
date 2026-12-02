@@ -450,8 +450,17 @@ class VoiceAndIconTests(unittest.TestCase):
             self.assertAlmostEqual(voice.wav_duration(sliced), 1.5, places=2)
             self.assertFalse(voice.slice_wav(p, sliced, 2.5))
         icons_dir = Path(__file__).resolve().parent.parent / "assets" / "icons"
-        for name in ("mic.svg", "play.svg", "emoji.svg", "icons.json"):
+        for name in ("mic.svg", "play.svg", "emoji.svg", "edit.svg", "search.svg", "rewind.svg", "theme.svg", "icons.json"):
             self.assertTrue((icons_dir / name).is_file(), f"missing {name}")
+        manifest = json.loads((icons_dir / "icons.json").read_text(encoding="utf-8"))
+        for key in ui_client.DEFAULT_ICONS:
+            self.assertIn(key, manifest, f"{key} missing from icons.json")
+        for key, entry in manifest.items():
+            svg_rel = entry.get("svg", "")
+            svg_path = Path(__file__).resolve().parent.parent / svg_rel
+            self.assertTrue(svg_path.is_file(), f"missing SVG for {key}: {svg_rel}")
+            svg_text = svg_path.read_text(encoding="utf-8")
+            self.assertNotIn("currentColor", svg_text, f"{svg_rel} uses invisible currentColor")
         self.assertEqual(ui_client.DEFAULT_ICONS["attach"], "+")
         self.assertEqual(ui_client.DEFAULT_ICONS["mic"], "🎙")
 

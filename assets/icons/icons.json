@@ -118,5 +118,21 @@
   "emoji": {
     "svg": "assets/icons/emoji.svg",
     "glyph": "\ud83d\ude00"
+  },
+  "edit": {
+    "svg": "assets/icons/edit.svg",
+    "glyph": "\u270e"
+  },
+  "search": {
+    "svg": "assets/icons/search.svg",
+    "glyph": "\u2315"
+  },
+  "rewind": {
+    "svg": "assets/icons/rewind.svg",
+    "glyph": "\u21ba"
+  },
+  "theme": {
+    "svg": "assets/icons/theme.svg",
+    "glyph": "\u25d0"
   }
 }
