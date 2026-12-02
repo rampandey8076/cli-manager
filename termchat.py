@@ -8,7 +8,9 @@
 import asyncio
 import json
 import os
+import shutil
 import socket
+import subprocess
 import sys
 from getpass import getpass
 from pathlib import Path
@@ -45,7 +47,30 @@ def _free_loopback_port() -> int:
         return s.getsockname()[1]
 
 
+def _auto_update():
+    """If cloned via git, silently fast-forward pull latest updates and reload once."""
+    if os.environ.get("TERMCHAT_NO_AUTO_UPDATE") == "1" or os.environ.get("_TERMCHAT_UPDATED") == "1":
+        return
+    repo = Path(__file__).resolve().parent
+    git_bin = shutil.which("git")
+    if not git_bin or not (repo / ".git").is_dir():
+        return
+    try:
+        before = subprocess.check_output([git_bin, "-C", str(repo), "rev-parse", "HEAD"], timeout=2, stderr=subprocess.DEVNULL).strip()
+        subprocess.run([git_bin, "-C", str(repo), "pull", "--ff-only", "--quiet"], timeout=4, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        after = subprocess.check_output([git_bin, "-C", str(repo), "rev-parse", "HEAD"], timeout=2, stderr=subprocess.DEVNULL).strip()
+        if after and after != before:
+            print("Updated TermChat to latest version.")
+            os.environ["_TERMCHAT_UPDATED"] = "1"
+            if os.name == "nt":
+                raise SystemExit(subprocess.call([sys.executable, *sys.argv]))
+            os.execv(sys.executable, [sys.executable, *sys.argv])
+    except Exception:
+        pass
+
+
 def join():
+    _auto_update()
     cfg = load()
     default_no_tls = os.environ.get("TERMCHAT_NO_TLS") == "1"
     ep = None

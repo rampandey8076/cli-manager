@@ -144,7 +144,7 @@ def server_fingerprint(ws):
 
 RECEIVE_DIR = Path.home() / "TermChat_received"     # received files are saved here
 MAX_FILE_BYTES = 2 * 1024 * 1024                    # 2 MB limit
-MAX_TEXT_BYTES = 3500                               # per message (keeps encrypted size under the server limit)
+MAX_TEXT_BYTES = 12000                              # per message (keeps encrypted size under the server limit)
 MAX_WS = 6 * 1024 * 1024
 NO_TLS = os.environ.get("TERMCHAT_NO_TLS") == "1"
 COMMANDS = ["/send ", "/code ", "/paste", "/react ", "/theme ", "/invite", "/receipts ", "/who", "/fp",
@@ -768,6 +768,7 @@ Screen { background: $tc-bg; layers: base overlay; }
 .row.center { align-horizontal: center; }
 
 .b { width: auto; max-width: 76%; height: auto; padding: 0 2; color: $tc-text; }
+.b.has-code { width: 76%; }
 .b.theirs { background: $tc-panel; border-left: thick $tc-blue; }
 .b.mine { background: $tc-accent 14%; border-right: thick $tc-accent; }
 .b.private.theirs { background: $tc-violet 16%; border-left: thick $tc-violet; }
@@ -1287,6 +1288,8 @@ class ChatApp(App):
             parts += body_parts(clean_text, None if mine else self.username)
             snippet = make_snippet(clean_text)
             cls = "mine" if mine else "theirs"
+            if FENCE.search(clean_text):
+                cls += " has-code"
             if not mine and re.search(rf"(?<!\w)@{re.escape(self.username)}\b", clean_text, re.I):
                 cls += " mention"
         rl = self.reaction_line(d.get("mid"))
@@ -1321,6 +1324,8 @@ class ChatApp(App):
             parts += body_parts(clean_text)
             snippet = make_snippet(clean_text)
             cls = f"private {'mine' if mine else 'theirs'}"
+            if FENCE.search(clean_text):
+                cls += " has-code"
         rl = self.reaction_line(d.get("mid"))
         if rl:
             parts.append(rl)
