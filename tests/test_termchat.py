@@ -368,11 +368,35 @@ class VoiceAndIconTests(unittest.TestCase):
             self.assertAlmostEqual(voice.wav_duration(p), 2.0, places=2)
             self.assertEqual(voice.fmt_duration(2.0), "0:02")
             self.assertEqual(voice.fmt_duration(65.0), "1:05")
+            sliced = Path(td) / "sliced.wav"
+            self.assertTrue(voice.slice_wav(p, sliced, 0.5))
+            self.assertAlmostEqual(voice.wav_duration(sliced), 1.5, places=2)
+            self.assertFalse(voice.slice_wav(p, sliced, 2.5))
         icons_dir = Path(__file__).resolve().parent.parent / "assets" / "icons"
         for name in ("mic.svg", "play.svg", "emoji.svg", "icons.json"):
             self.assertTrue((icons_dir / name).is_file(), f"missing {name}")
         self.assertEqual(ui_client.DEFAULT_ICONS["attach"], "+")
         self.assertEqual(ui_client.DEFAULT_ICONS["mic"], "🎙")
+
+    def test_windows_recorder_fallback_and_voice_pause_rewind_labels(self):
+        from unittest import mock
+        import voice
+        with mock.patch("voice.platform.system", return_value="Windows"), \
+             mock.patch("voice.shutil.which", return_value=None):
+            cmd = voice._pick_recorder(Path("win_out.wav"))
+            self.assertIsNotNone(cmd)
+            self.assertIn("--win-rec", cmd)
+            self.assertTrue(voice.can_record())
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "clip.wav"
+            btn = ui_client.VoicePlayButton(p, "0:04", total_sec=4.0, label="▶ Play 0:04")
+            btn.offset_sec = 1.6
+            btn.refresh_label()
+            self.assertIn("Resume 0:02 / 0:04", str(btn.label))
+            btn.offset_sec = 0.0
+            btn.refresh_label()
+            self.assertEqual(str(btn.label), "▶ Play 0:04")
 
 
 if __name__ == "__main__":

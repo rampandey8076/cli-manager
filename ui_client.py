@@ -48,7 +48,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidMessage
 
 from invite import Endpoint, encode_invite, lan_ip, parse_address
-from voice import fmt_duration, play_audio_blocking, start_recording, stop_recording, wav_duration
+from voice import fmt_duration, play_audio_blocking, start_playback, start_recording, stop_playback, stop_recording, wav_duration
 
 
 # ======================= crypto helpers =======================
@@ -656,9 +656,35 @@ SEND_EMOJIS = [
 
 
 class VoicePlayButton(Button):
-    def __init__(self, audio_path: Path, dur_str: str, **kwargs):
+    def __init__(self, audio_path: Path, dur_str: str, total_sec: float = 0.0, **kwargs):
         self.audio_path = audio_path
         self.dur_str = dur_str
+        self.total_sec = total_sec or wav_duration(audio_path)
+        self.offset_sec = 0.0
+        self.playing = False
+        self.play_proc = None
+        self.play_tmp = None
+        self.play_started_at = 0.0
+        super().__init__(**kwargs)
+
+    def current_pos(self) -> float:
+        if self.playing:
+            pos = self.offset_sec + max(0.0, time.time() - self.play_started_at)
+            return min(self.total_sec, pos) if self.total_sec > 0 else pos
+        return self.offset_sec
+
+    def refresh_label(self):
+        if self.playing:
+            self.label = f"⏸ Pause {fmt_duration(self.current_pos())} / {self.dur_str}"
+        elif self.offset_sec > 0.2:
+            self.label = f"{ICONS['play']} Resume {fmt_duration(self.offset_sec)} / {self.dur_str}"
+        else:
+            self.label = f"{ICONS['play']} Play {self.dur_str}"
+
+
+class VoiceRewindButton(Button):
+    def __init__(self, play_btn: VoicePlayButton, **kwargs):
+        self.play_btn = play_btn
         super().__init__(**kwargs)
 
 
@@ -1020,9 +1046,13 @@ Screen { background: $tc-bg; layers: base overlay; }
 .comp-mic.recording { border: round $tc-red; color: $tc-red; background: $tc-red 15%; }
 .comp-send { margin-right: 0; margin-left: 1; color: $tc-green; }
 .comp-send:hover { border: round $tc-green; color: $tc-green; background: $tc-green 15%; }
-.voice-play { min-width: 14; width: auto; height: 1; padding: 0 2; margin-top: 1;
+.voice-controls { width: auto; height: 1; margin-top: 1; }
+.voice-play { min-width: 14; width: auto; height: 1; padding: 0 2;
               background: $tc-bg; color: $tc-green; border: none; text-style: bold; }
 .voice-play:hover { background: $tc-green 20%; color: $tc-green; }
+.voice-rewind { min-width: 5; width: auto; height: 1; padding: 0 1; margin-left: 1;
+                background: $tc-bg; color: $tc-muted; border: none; }
+.voice-rewind:hover { background: $tc-accent 20%; color: $tc-accent; }
 #input { width: 1fr; background: $tc-bg; border: round $tc-edge; color: $tc-text; }
 #input:focus { border: round $tc-accent; }
 #input.mode-private { border: round $tc-violet; }
@@ -1118,6 +1148,7 @@ class ChatApp(App):
         self.rec_path = None
         self.rec_start = 0.0
         self._rec_timer_tick = -1
+        self.active_voice_btn: VoicePlayButton | None = None
         self._syncing_history = False
         self._history_enc_total = 0
         self._history_enc_ok = 0
@@ -1218,6 +1249,8 @@ class ChatApp(App):
         if self.rec_proc is not None:
             stop_recording(self.rec_proc)
             self.rec_proc = None
+        if self.active_voice_btn is not None:
+            self._pause_voice_btn(self.active_voice_btn)
         if self._save_dirty:
             self._save_dirty = False
             self._write_local_state_now()
@@ -1581,6 +1614,8 @@ class ChatApp(App):
                     )
                 except NoMatches:
                     pass
+        if self.active_voice_btn is not None and self.active_voice_btn.playing:
+            self.active_voice_btn.refresh_label()
 
     # ------------------------------------------------------------ transcript rendering
     def push(self, spec):
@@ -1762,9 +1797,13 @@ class ChatApp(App):
             t.append(f"  {s['sub']}  ◆\n", style=T["muted"])
             t.append(f"Duration {s['dur']}  ·  {s.get('kb', 1)} KB", style=T["text"])
             p = Path(s["path"])
-            btn = VoicePlayButton(p, s["dur"], label=f"{ICONS['play']} Play {s['dur']}",
+            btn = VoicePlayButton(p, s["dur"], float(s.get("dur_sec") or 0.0),
+                                  label=f"{ICONS['play']} Play {s['dur']}",
                                   classes="voice-play", compact=True, flat=True)
-            self.mount_row(Vertical(Static(t), btn, classes="b file"), s.get("side", "left"))
+            rew = VoiceRewindButton(btn, label="↺", classes="voice-rewind",
+                                    compact=True, flat=True, tooltip="Rewind to start (0:00)")
+            self.mount_row(Vertical(Static(t), Horizontal(btn, rew, classes="voice-controls"), classes="b file"),
+                           s.get("side", "left"))
         elif k == "welcome":
             t = Text()
             t.append(logo_text())
@@ -2160,7 +2199,7 @@ class ChatApp(App):
             dur = float(meta.get("dur") or wav_duration(dest))
             dur_str = fmt_duration(dur)
             self.push({"k": "voice", "sub": f"from {sender} {scope}",
-                       "dur": dur_str, "kb": len(data) // 1024 + 1, "path": str(dest)})
+                       "dur": dur_str, "dur_sec": round(dur, 2), "kb": len(data) // 1024 + 1, "path": str(dest)})
             self.notify(f"Voice message ({dur_str}) from {sender}", title="Voice message", timeout=5)
             return
         self.push({"k": "file", "title": "FILE RECEIVED", "sub": f"from {sender} {scope}",
@@ -2343,20 +2382,68 @@ class ChatApp(App):
             msg["to"] = target
         await self.ws.send(json.dumps(msg))
         self.push({"k": "voice", "sub": f"to {who}", "side": "right",
-                   "dur": dur_str, "kb": len(data) // 1024 + 1, "path": str(wav_path)})
+                   "dur": dur_str, "dur_sec": round(dur, 2), "kb": len(data) // 1024 + 1, "path": str(wav_path)})
         self._save_local_state()
 
-    async def play_voice_note(self, btn: VoicePlayButton):
+    def _pause_voice_btn(self, btn: VoicePlayButton, reset: bool = False):
+        if btn.playing:
+            elapsed = max(0.0, time.time() - btn.play_started_at)
+            btn.offset_sec = 0.0 if reset else min(btn.total_sec or (btn.offset_sec + elapsed), btn.offset_sec + elapsed)
+            btn.playing = False
+        elif reset:
+            btn.offset_sec = 0.0
+        proc, tmp = btn.play_proc, btn.play_tmp
+        btn.play_proc = None
+        btn.play_tmp = None
+        stop_playback(proc, tmp)
+        if self.active_voice_btn is btn:
+            self.active_voice_btn = None
+        btn.refresh_label()
+
+    async def toggle_voice_note(self, btn: VoicePlayButton):
+        if btn.playing:
+            self._pause_voice_btn(btn, reset=False)
+            return
         if not btn.audio_path.exists():
             self.add_error(f"Audio file missing: {btn.audio_path.name}")
             return
-        btn.label = f"🔊 Playing {btn.dur_str}…"
+        if self.active_voice_btn is not None and self.active_voice_btn is not btn:
+            self._pause_voice_btn(self.active_voice_btn, reset=False)
+        if btn.total_sec <= 0:
+            btn.total_sec = wav_duration(btn.audio_path)
+        if btn.total_sec > 0 and btn.offset_sec >= btn.total_sec - 0.15:
+            btn.offset_sec = 0.0
         try:
-            await asyncio.to_thread(play_audio_blocking, btn.audio_path)
+            proc, tmp = start_playback(btn.audio_path, btn.offset_sec)
         except Exception as e:
             self.add_error(f"Playback failed: {e}")
-        finally:
-            btn.label = f"{ICONS['play']} Play {btn.dur_str}"
+            return
+        btn.play_proc = proc
+        btn.play_tmp = tmp
+        btn.play_started_at = time.time()
+        btn.playing = True
+        self.active_voice_btn = btn
+        btn.refresh_label()
+        rc = await asyncio.to_thread(proc.wait)
+        if btn.play_proc is proc:
+            # Finished playing naturally -> reset back to 0:00
+            btn.play_proc = None
+            tmp_done, btn.play_tmp = btn.play_tmp, None
+            if tmp_done is not None:
+                try:
+                    tmp_done.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            btn.playing = False
+            btn.offset_sec = 0.0
+            if self.active_voice_btn is btn:
+                self.active_voice_btn = None
+            btn.refresh_label()
+            if rc not in (0, None, -15, -2):
+                pass
+
+    def rewind_voice_note(self, rew: VoiceRewindButton):
+        self._pause_voice_btn(rew.play_btn, reset=True)
 
     async def send_code_file(self, p: Path, lang: str | None = None):
         if not p.is_file():
@@ -2473,7 +2560,10 @@ class ChatApp(App):
                 self.push_screen(ConfirmDeleteScreen(btn.msg_snippet), on_del)
             return
         if isinstance(btn, VoicePlayButton):
-            self.run_worker(self.play_voice_note(btn), group="audio")
+            self.run_worker(self.toggle_voice_note(btn), group="audio")
+            return
+        if isinstance(btn, VoiceRewindButton):
+            self.rewind_voice_note(btn)
             return
         if isinstance(btn, OfflineActionButton):
             if btn.op == "dm":
