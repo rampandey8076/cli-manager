@@ -149,7 +149,22 @@ MAX_WS = 6 * 1024 * 1024
 NO_TLS = os.environ.get("TERMCHAT_NO_TLS") == "1"
 COMMANDS = ["/send ", "/code ", "/paste", "/react ", "/theme ", "/invite", "/receipts ", "/who", "/fp",
             "/clear", "/help", "/quit"]
-EMOJI = {"up": "👍", "heart": "♥", "laugh": "😂", "fire": "🔥", "eyes": "👀", "ok": "✔"}
+EMOJI = {
+    "up": "👍", "heart": "♥", "fire": "🔥", "rocket": "🚀", "eyes": "👀",
+    "bug": "🐞", "fix": "🛠", "fast": "⚡", "100": "💯", "ok": "✔",
+}
+REACTION_META = {
+    "👍": ("LGTM", "#22c55e"),
+    "♥": ("Love", "#ef4444"),
+    "🔥": ("Fire", "#f97316"),
+    "🚀": ("Ship", "#38bdf8"),
+    "👀": ("Review", "#a78bfa"),
+    "🐞": ("Bug", "#f43f5e"),
+    "🛠": ("Fix", "#fbbf24"),
+    "⚡": ("Fast", "#eab308"),
+    "💯": ("100%", "#ec4899"),
+    "✔": ("Done", "#10b981"),
+}
 DEFAULT_ICONS = {
     "logo": "◆", "attach": "⊕", "code": "</>", "send": "➤",
     "react": "☺", "reply": "↩", "file": "▫", "folder": "▤",
@@ -277,6 +292,14 @@ def extract_folder_safe(zip_bytes: bytes, dest_dir: Path) -> int:
 
 # ======================= themes =======================
 THEMES = {
+    "vscode": dict(bg="#1e1e1e", panel="#252526", edge="#3c3c3c", text="#d4d4d4", muted="#9d9d9d",
+                   faint="#7a7a7a", accent="#4fc1ff", violet="#c586c0", green="#4ec9b0", amber="#dcdcaa",
+                   red="#f44747", blue="#569cd6", code="#1b1b1c", syntax="one-dark",
+                   users=["#4fc1ff", "#c586c0", "#4ec9b0", "#dcdcaa", "#ce9178", "#9cdcfe", "#b5cea8", "#f44747"]),
+    "github": dict(bg="#0d1117", panel="#161b22", edge="#30363d", text="#e6edf3", muted="#8b949e",
+                   faint="#6e7681", accent="#58a6ff", violet="#bc8cff", green="#3fb950", amber="#d29922",
+                   red="#f85149", blue="#79c0ff", code="#0d1117", syntax="github-dark",
+                   users=["#58a6ff", "#bc8cff", "#3fb950", "#d29922", "#ff7b72", "#79c0ff", "#56d364", "#ffa657"]),
     "midnight": dict(bg="#0b1020", panel="#111a33", edge="#27324f", text="#e5e7eb", muted="#a3b1c9",
                      faint="#8190ab", accent="#22d3ee", violet="#a78bfa", green="#34d399", amber="#fbbf24",
                      red="#f87171", blue="#38bdf8", code="#0d1426", syntax="one-dark",
@@ -434,25 +457,29 @@ class MessageBox(Vertical):
 
 
 class ReactScreen(ModalScreen):
-    """WhatsApp-style quick emoji reaction picker modal."""
+    """Developer-focused colored reaction picker modal."""
     BINDINGS = [
         Binding("escape", "cancel", "Cancel"),
         Binding("1", "pick_0", "👍", show=False),
         Binding("2", "pick_1", "♥", show=False),
-        Binding("3", "pick_2", "😂", show=False),
-        Binding("4", "pick_3", "🔥", show=False),
+        Binding("3", "pick_2", "🔥", show=False),
+        Binding("4", "pick_3", "🚀", show=False),
         Binding("5", "pick_4", "👀", show=False),
-        Binding("6", "pick_5", "✔", show=False),
+        Binding("6", "pick_5", "🐞", show=False),
+        Binding("7", "pick_6", "🛠", show=False),
+        Binding("8", "pick_7", "⚡", show=False),
+        Binding("9", "pick_8", "💯", show=False),
+        Binding("0", "pick_9", "✔", show=False),
     ]
     CSS = """
     ReactScreen { align: center middle; background: black 65%; }
-    #react-card { width: 54; max-width: 94%; height: auto; background: $tc-panel;
+    #react-card { width: 68; max-width: 96%; height: auto; background: $tc-panel;
                   border: round $tc-accent; padding: 1 2; }
     #react-head { height: auto; margin-bottom: 1; }
-    #react-row { height: auto; align-horizontal: center; margin-bottom: 1; }
-    .emoji-btn { min-width: 5; width: auto; height: 1; padding: 0 1; margin: 0 1;
+    .react-row { height: auto; align-horizontal: center; margin-bottom: 1; }
+    .emoji-btn { min-width: 10; width: auto; height: 1; padding: 0 1; margin: 0 1;
                  background: $tc-bg; color: $tc-text; border: none; }
-    .emoji-btn:hover { background: $tc-accent 30%; color: $tc-accent; }
+    .emoji-btn:hover { background: $tc-accent 28%; color: $tc-accent; }
     .emoji-btn.active { background: $tc-accent; color: $tc-bg; text-style: bold; }
     #react-hint { height: 1; text-align: center; }
     """
@@ -472,11 +499,15 @@ class ReactScreen(ModalScreen):
             if self.snippet:
                 head.append(f"\n“{self.snippet}”", style=T["muted"])
             yield Static(head, id="react-head")
-            with Horizontal(id="react-row"):
-                for idx, em in enumerate(self.choices):
-                    cls = "emoji-btn active" if em in self.active else "emoji-btn"
-                    yield Button(em, id=f"em-{idx}", compact=True, classes=cls)
-            yield Static(Text("Click an emoji or press 1-6   ·   Esc cancel", style=T["faint"]), id="react-hint")
+            for row_start in (0, 5):
+                with Horizontal(classes="react-row"):
+                    for idx in range(row_start, min(row_start + 5, len(self.choices))):
+                        em = self.choices[idx]
+                        label, col = REACTION_META.get(em, ("", T["text"]))
+                        cls = "emoji-btn active" if em in self.active else "emoji-btn"
+                        lbl = Text.assemble((em + " ", col), (label, T["bg"] if em in self.active else T["text"]))
+                        yield Button(lbl, id=f"em-{idx}", compact=True, classes=cls)
+            yield Static(Text("Click a reaction or press 1-9 / 0   ·   Esc cancel", style=T["faint"]), id="react-hint")
 
     def on_button_pressed(self, event: Button.Pressed):
         bid = event.button.id or ""
@@ -489,6 +520,10 @@ class ReactScreen(ModalScreen):
     def action_pick_3(self): self.dismiss(self.choices[3])
     def action_pick_4(self): self.dismiss(self.choices[4])
     def action_pick_5(self): self.dismiss(self.choices[5])
+    def action_pick_6(self): self.dismiss(self.choices[6])
+    def action_pick_7(self): self.dismiss(self.choices[7])
+    def action_pick_8(self): self.dismiss(self.choices[8])
+    def action_pick_9(self): self.dismiss(self.choices[9])
     def action_cancel(self): self.dismiss(None)
 
 
@@ -682,7 +717,7 @@ class AboutScreen(ModalScreen):
                      ("/code f.py", "share a code file  |  /paste = write a snippet"),
                      ("/send path", "share a file or folder (2 MB)  |  /send @ekta path = private"),
                      ("/react up", "react to the latest message (or click ☺ React on a message)"),
-                     ("/theme name", "midnight dracula nord matrix light"),
+                     ("/theme name", "vscode github midnight dracula nord matrix light"),
                      ("/invite", "show the invite code or wss:// URL for this server"),
                      ("/receipts off", "stop sending read receipts"),
                      ("/who  /fp", "who is online  |  key fingerprints"),
@@ -1252,8 +1287,9 @@ class ChatApp(App):
         t = Text()
         for emoji, names in r.items():
             mine = self.username in names
-            t.append(f" {emoji} {len(names)} ", style=f"bold {T['accent']} on {T['code']}" if mine
-                     else f"{T['muted']} on {T['code']}")
+            _, col = REACTION_META.get(emoji, ("", T["accent"]))
+            t.append(f" {emoji} {len(names)} ", style=f"bold {col} on {T['code']}" if mine
+                     else f"{col} on {T['panel']}")
             t.append(" ")
         return t
 

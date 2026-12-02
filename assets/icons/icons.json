@@ -46,5 +46,65 @@
   "check": {
     "svg": "assets/icons/check.svg",
     "glyph": "\u2714"
+  },
+  "react_up": {
+    "svg": "assets/icons/react_up.svg",
+    "glyph": "\ud83d\udc4d",
+    "label": "LGTM",
+    "color": "#22c55e"
+  },
+  "react_heart": {
+    "svg": "assets/icons/react_heart.svg",
+    "glyph": "\u2665",
+    "label": "Love",
+    "color": "#ef4444"
+  },
+  "react_fire": {
+    "svg": "assets/icons/react_fire.svg",
+    "glyph": "\ud83d\udd25",
+    "label": "Fire",
+    "color": "#f97316"
+  },
+  "react_rocket": {
+    "svg": "assets/icons/react_rocket.svg",
+    "glyph": "\ud83d\ude80",
+    "label": "Ship",
+    "color": "#38bdf8"
+  },
+  "react_eyes": {
+    "svg": "assets/icons/react_eyes.svg",
+    "glyph": "\ud83d\udc40",
+    "label": "Review",
+    "color": "#a78bfa"
+  },
+  "react_bug": {
+    "svg": "assets/icons/react_bug.svg",
+    "glyph": "\ud83d\udc1e",
+    "label": "Bug",
+    "color": "#f43f5e"
+  },
+  "react_wrench": {
+    "svg": "assets/icons/react_wrench.svg",
+    "glyph": "\ud83d\udee0",
+    "label": "Fix",
+    "color": "#fbbf24"
+  },
+  "react_zap": {
+    "svg": "assets/icons/react_zap.svg",
+    "glyph": "\u26a1",
+    "label": "Fast",
+    "color": "#eab308"
+  },
+  "react_100": {
+    "svg": "assets/icons/react_100.svg",
+    "glyph": "\ud83d\udcaf",
+    "label": "100%",
+    "color": "#ec4899"
+  },
+  "react_ok": {
+    "svg": "assets/icons/react_ok.svg",
+    "glyph": "\u2714",
+    "label": "Done",
+    "color": "#10b981"
   }
 }
