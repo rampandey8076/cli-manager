@@ -46,6 +46,12 @@ class ServerDB:
         )
         self.conn.commit()
 
+    def close(self):
+        try:
+            self.conn.close()
+        except Exception:
+            pass
+
     def load_all(self, legacy_json: Path | None = None) -> dict:
         cur = self.conn.cursor()
         meta = dict(cur.execute("SELECT k, v FROM meta").fetchall())
@@ -133,9 +139,30 @@ class ClientDB:
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
                 raw TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS search_index (
+                mid INTEGER PRIMARY KEY,
+                kind TEXT NOT NULL,
+                author TEXT NOT NULL,
+                ts_str TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                body TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_search_ts ON search_index(mid DESC);
             """
         )
         self.conn.commit()
+
+    def close(self):
+        try:
+            self.conn.close()
+        except Exception:
+            pass
+
+    def close(self):
+        try:
+            self.conn.close()
+        except Exception:
+            pass
 
     def load_state(self, legacy_json: Path | None = None) -> dict:
         cur = self.conn.cursor()
@@ -166,7 +193,16 @@ class ClientDB:
         out["items"] = items
         return out
 
-    def save_state(self, theme: str, receipts: bool, keys: dict, reactions: dict, seen_by: dict, items: list[dict]):
+    def save_state(
+        self,
+        theme: str,
+        receipts: bool,
+        keys: dict,
+        reactions: dict,
+        seen_by: dict,
+        items: list[dict],
+        search_rows: list[tuple[int, str, str, str, str, str]] | None = None,
+    ):
         with self.conn:
             self.conn.execute("DELETE FROM meta")
             self.conn.executemany(
@@ -182,5 +218,22 @@ class ClientDB:
             self.conn.execute("DELETE FROM items")
             self.conn.executemany(
                 "INSERT INTO items(raw) VALUES (?)",
-                [(json.dumps(s),) for s in items[-300:]],
+                [(json.dumps(s),) for s in items[-1000:]],
             )
+            if search_rows is not None:
+                self.conn.executemany(
+                    "INSERT OR REPLACE INTO search_index(mid, kind, author, ts_str, scope, body) VALUES (?, ?, ?, ?, ?, ?)",
+                    search_rows,
+                )
+
+    def search_messages(self, query: str, limit: int = 40) -> list[tuple[int, str, str, str, str]]:
+        terms = [t.strip().lower() for t in query.split() if t.strip()]
+        sql = "SELECT mid, author, ts_str, scope, body FROM search_index"
+        params: list = []
+        if terms:
+            clauses = ["LOWER(author || ' ' || scope || ' ' || body) LIKE ?" for _ in terms]
+            sql += " WHERE " + " AND ".join(clauses)
+            params.extend(f"%{t}%" for t in terms)
+        sql += " ORDER BY mid DESC LIMIT ?"
+        params.append(limit)
+        return list(self.conn.execute(sql, params).fetchall())

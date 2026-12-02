@@ -489,6 +489,24 @@ class VoiceAndIconTests(unittest.TestCase):
             btn.refresh_label()
             self.assertEqual(str(btn.label), "▶ Play 7:00")
 
+    def test_client_db_search_and_one_click_buttons(self):
+        from db import ClientDB
+        self.assertFalse(ui_client.MsgButton.can_focus)
+        self.assertFalse(ui_client.VoicePlayButton.can_focus)
+        self.assertFalse(ui_client.OfflineActionButton.can_focus)
+        with tempfile.TemporaryDirectory() as td:
+            db = ClientDB(Path(td) / "history.db")
+            db.save_state(
+                "dracula", True, {}, {}, {}, [],
+                search_rows=[
+                    (1, "chat", "alice", "10:00", "", "deploying termchat relay"),
+                    (2, "private", "bob", "10:01", "→ alice (DM)", "secret key check"),
+                ],
+            )
+            self.assertEqual(len(db.search_messages("relay")), 1)
+            self.assertEqual(db.search_messages("secret")[0][1], "bob")
+            db.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -437,6 +437,8 @@ class Bubble(Static):
 class MsgButton(Button):
     """Per-message action button (React / Reply) without static IDs so theme rebuilds stay safe."""
 
+    can_focus = False
+
     def __init__(self, label: str, action_kind: str, mid: int, author: str, snippet: str,
                  peer: str | None = None, tooltip: str | None = None):
         super().__init__(label, compact=True, flat=True, classes="act-btn", tooltip=tooltip)
@@ -449,6 +451,8 @@ class MsgButton(Button):
 
 class OfflineActionButton(Button):
     """Button inside the collapsible offline roster (DM, remove one, or clear all)."""
+
+    can_focus = False
 
     def __init__(self, label: str, op: str, target: str = "", classes: str = "", tooltip: str | None = None):
         super().__init__(label, compact=True, flat=True, classes=classes, tooltip=tooltip)
@@ -680,6 +684,8 @@ SEND_EMOJIS = [
 
 
 class VoicePlayButton(Button):
+    can_focus = False
+
     def __init__(self, audio_path: Path, dur_str: str, total_sec: float = 0.0, **kwargs):
         self.audio_path = audio_path
         self.dur_str = dur_str
@@ -772,12 +778,16 @@ class VoiceSeekBar(Static):
 
 
 class VoiceRewindButton(Button):
+    can_focus = False
+
     def __init__(self, play_btn: VoicePlayButton, **kwargs):
         self.play_btn = play_btn
         super().__init__(**kwargs)
 
 
 class VoiceSkipButton(Button):
+    can_focus = False
+
     def __init__(self, play_btn: VoicePlayButton, delta_sec: float, **kwargs):
         self.play_btn = play_btn
         self.delta_sec = delta_sec
@@ -925,10 +935,11 @@ class SearchScreen(ModalScreen):
     #sr-empty { padding: 1 1; color: $tc-faint; }
     """
 
-    def __init__(self, entries: list[tuple[int, str, str, str, str]], initial_query: str = ""):
+    def __init__(self, entries: list[tuple[int, str, str, str, str]], initial_query: str = "", search_fn=None):
         super().__init__()
         self.entries = entries
         self.initial_query = initial_query
+        self.search_fn = search_fn
         self.first_mid: int | None = None
 
     def compose(self) -> ComposeResult:
@@ -948,12 +959,18 @@ class SearchScreen(ModalScreen):
         q = query.strip().lower()
         terms = q.split()
         matches = []
-        for mid, author, ts_str, scope, snippet in self.entries:
-            hay = f"{author} {scope} {snippet}".lower()
-            if not terms or all(t in hay for t in terms):
-                matches.append((mid, author, ts_str, scope, snippet))
-                if len(matches) >= 40:
-                    break
+        if self.search_fn is not None:
+            try:
+                matches = self.search_fn(query)
+            except Exception:
+                matches = []
+        if not matches:
+            for mid, author, ts_str, scope, snippet in self.entries:
+                hay = f"{author} {scope} {snippet}".lower()
+                if not terms or all(t in hay for t in terms):
+                    matches.append((mid, author, ts_str, scope, snippet))
+                    if len(matches) >= 40:
+                        break
         self.first_mid = matches[0][0] if matches else None
         count_lbl = self.query_one("#sr-count", Static)
         if not self.entries:
@@ -1573,7 +1590,7 @@ class ChatApp(App):
         self._save_dirty = True
         if self._save_timer is None:
             try:
-                self._save_timer = self.set_timer(0.8, self._flush_local_state)
+                self._save_timer = self.set_timer(0.35, self._flush_local_state)
             except Exception:
                 self._save_dirty = False
                 self._write_local_state_now()
@@ -1590,7 +1607,11 @@ class ChatApp(App):
     def _write_local_state_now(self):
         try:
             IDENTITY_DIR.mkdir(parents=True, exist_ok=True)
-            saved_items = [s for s in self.items if s.get("k") in ("chat", "private", "file", "voice")][-300:]
+            saved_items = [s for s in self.items if s.get("k") in ("chat", "private", "file", "voice")][-1000:]
+            search_rows = [
+                (mid, "private" if scope else "chat", author, ts_str, scope, snippet)
+                for mid, author, ts_str, scope, snippet in self._searchable_entries()
+            ]
             self._get_db().save_state(
                 self.theme_name,
                 self.receipts,
@@ -1598,6 +1619,7 @@ class ChatApp(App):
                 dict(self.reactions),
                 dict(self.seen_by),
                 saved_items,
+                search_rows=search_rows,
             )
         except Exception:
             pass
@@ -1611,6 +1633,9 @@ class ChatApp(App):
         if self._save_dirty:
             self._save_dirty = False
             self._write_local_state_now()
+        if self._db is not None:
+            self._db.close()
+            self._db = None
 
     # ------------------------------------------------------------ layout
     def compose(self) -> ComposeResult:
@@ -1705,8 +1730,8 @@ class ChatApp(App):
             self.min_splash_done = True
             self.close_splash()
         else:
-            self.set_timer(0.15, self.min_splash_over)
-            self.set_timer(1.5, self.close_splash)
+            self.set_timer(0.02, self.min_splash_over)
+            self.set_timer(0.5, self.close_splash)
         self.set_interval(0.8, self.tick)
         self.run_worker(self.listen(), group="listen", exclusive=True)
 
@@ -2350,7 +2375,7 @@ class ChatApp(App):
             self.w_input.placeholder = "Reconnecting...  (you can keep typing commands)"
             if (not silent_drop and (lost_after_join or self.attempt == 1)) or (silent_drop and self.attempt == 2):
                 self.add_error(reason.rstrip(".?") + (". Reconnecting..." if lost_after_join else ". Retrying..."))
-            await asyncio.sleep(min(8, 2 ** min(self.attempt - 1, 3)))
+            await asyncio.sleep(min(2.0, 0.35 * (2 ** min(self.attempt - 1, 3))))
         self.conn = "bad"
         self.refresh_top()
         self.update_mode(self.w_input.value)
@@ -2370,8 +2395,8 @@ class ChatApp(App):
                 kw["ssl"] = ctx
 
         async def _open(url: str, conn_kw: dict):
-            async with connect(url, max_size=MAX_WS, open_timeout=20,
-                               ping_interval=15, ping_timeout=15, **conn_kw) as ws:
+            async with connect(url, max_size=MAX_WS, open_timeout=6,
+                               ping_interval=10, ping_timeout=8, **conn_kw) as ws:
                 if self.scheme == "wss":
                     if self.verify_ca:
                         self.tls_fp, self.tls_new = None, False
@@ -2429,8 +2454,8 @@ class ChatApp(App):
             self.add_system("Reconnected")
             self.notify("You are back online.", title="Reconnected", timeout=3)
         self.was_joined = True
-        if self.min_splash_done:
-            self.close_splash()
+        self.min_splash_done = True
+        self.close_splash()
 
     # ---- incoming ----
     def read_group(self, d):
@@ -3349,7 +3374,10 @@ class ChatApp(App):
                 self.jump_to_message(mid)
             if not self.splash_open:
                 self.w_input.focus()
-        self.push_screen(SearchScreen(self._searchable_entries(), initial_query), on_jump)
+        self.push_screen(
+            SearchScreen(self._searchable_entries(), initial_query, search_fn=self._get_db().search_messages),
+            on_jump,
+        )
 
     def on_resize(self, event):
         self.query_one("#side").display = (not self.sidebar_hidden_by_user) and (event.size.width >= 90)
