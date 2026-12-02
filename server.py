@@ -55,6 +55,7 @@ KEYS = {}         # name -> public key                        (everyone who ever
 HISTORY = []      # last group messages (JSON strings)
 INBOX = {}        # name -> [JSON strings] waiting for an offline user
 REACTIONS = {}    # str(mid) -> {emoji: [names]}   (only for messages still in HISTORY)
+PINS = set()      # pinned message IDs
 STATE = {"next": 1, "pw_tag": "", "salt": os.urandom(16).hex()}
 PUBLIC_URL = {"url": None}
 ADMIN_KEY = os.environ.get("TERMCHAT_ADMIN_KEY", "")
@@ -282,6 +283,8 @@ async def handler(ws):
                 react = {k: v for k, v in REACTIONS.items() if v}
                 if react:
                     await ws.send(pack(type="reactions", data=react))
+                if PINS:
+                    await ws.send(pack(type="pins", mids=sorted(PINS)))
                 await ws.send(pack(type="system", text="--- end of history ---"))
         pending = INBOX.get(name, [])
         if pending:
@@ -303,7 +306,8 @@ async def handler(ws):
             now = int(time.time())
 
             if kind == "chat" and payload:                 # everyone
-                msg = pack(type="chat", name=name, ts=now, mid=new_mid(), **payload)
+                room = str(data.get("room", "general")).strip().lower()[:24] or "general"
+                msg = pack(type="chat", name=name, ts=now, mid=new_mid(), room=room, **payload)
                 HISTORY.append(msg)
                 del HISTORY[:-MAX_HISTORY]
                 prune_reactions()
@@ -347,7 +351,8 @@ async def handler(ws):
                         await target.send(pack(type="file", frm=name, to=to, ct=ct))
                 else:
                     if is_voice:
-                        msg = pack(type="file", frm=name, ts=now, mid=new_mid(), voice=True, ct=ct)
+                        room = str(data.get("room", "general")).strip().lower()[:24] or "general"
+                        msg = pack(type="file", frm=name, ts=now, mid=new_mid(), room=room, voice=True, ct=ct)
                         HISTORY.append(msg)
                         del HISTORY[:-MAX_HISTORY]
                         save()
@@ -465,6 +470,17 @@ async def handler(ws):
 
             elif kind == "users":
                 await ws.send(users_msg())
+
+            elif kind == "pin":
+                mid = _parse_mid(data)
+                if mid and mid in history_mids():
+                    if mid in PINS:
+                        PINS.discard(mid)
+                        pinned = False
+                    else:
+                        PINS.add(mid)
+                        pinned = True
+                    broadcast(CLIENTS.keys(), pack(type="pin", mid=mid, by=name, pinned=pinned))
 
             elif kind == "remove_offline":                 # host-only: remove offline user(s) from saved roster
                 if not ADMIN_KEY or not hmac.compare_digest(str(data.get("admin_key", "")), ADMIN_KEY):

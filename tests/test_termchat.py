@@ -189,7 +189,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                                 await pilot.pause(0.1)
                             box = list(app.query(ui_client.MessageBox))[0]
                             btns = list(box.query(ui_client.MsgButton))
-                            self.assertEqual([b.action_kind for b in btns], ["react", "reply"])
+                            self.assertEqual([b.action_kind for b in btns], ["react", "reply", "pin"])
 
                             await pilot.click(btns[0])
                             await pilot.pause(0.1)
@@ -221,7 +221,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                                 await pilot.pause(0.1)
                             my_box = [b for b in app.query(ui_client.MessageBox) if b.msg_author == "alice"][-1]
                             my_btns = {b.action_kind: b for b in my_box.query(ui_client.MsgButton)}
-                            self.assertEqual(set(my_btns), {"react", "reply", "edit", "delete"})
+                            self.assertEqual(set(my_btns), {"react", "reply", "pin", "edit", "delete"})
 
                             await pilot.click(my_btns["edit"])
                             await pilot.pause(0.1)
@@ -540,6 +540,14 @@ class VoiceAndIconTests(unittest.TestCase):
         self.assertTrue(server._verify_dh_proof(srv_priv, "nonce123", "alice", cli_pub, proof))
         self.assertFalse(server._verify_dh_proof(srv_priv, "nonce123", "bob", cli_pub, proof))
         self.assertIn("/git ", ui_client.COMMANDS)
+        self.assertIn("/room ", ui_client.COMMANDS)
+        self.assertIn("/run ", ui_client.COMMANDS)
+        self.assertIn("/ai ", ui_client.COMMANDS)
+        self.assertIn("/pin", ui_client.COMMANDS)
+        diff_parts = ui_client.body_parts("```diff\n@@ -1,2 +1,2 @@\n-old\n+new\n```")
+        self.assertTrue(len(diff_parts) == 1)
+        self.assertIn("+new", diff_parts[0].plain)
+        self.assertIn("-old", diff_parts[0].plain)
 
 
 if __name__ == "__main__":

@@ -75,12 +75,16 @@ MAX_FILE_BYTES = 2 * 1024 * 1024                    # 2 MB limit
 MAX_TEXT_BYTES = 12000                              # per message (keeps encrypted size under the server limit)
 MAX_WS = 6 * 1024 * 1024
 NO_TLS = os.environ.get("TERMCHAT_NO_TLS") == "1"
-COMMANDS = ["/send ", "/code ", "/paste", "/git ", "/react ", "/search ", "/find ", "/theme ", "/invite", "/receipts ", "/who", "/fp",
+COMMANDS = ["/send ", "/code ", "/paste", "/git ", "/run ", "/ai ", "/room ", "/pin", "/react ", "/search ", "/find ", "/theme ", "/invite", "/receipts ", "/who", "/fp",
             "/clear", "/help", "/quit"]
 COMMAND_DOCS = [
     ("/search", "search message history (Ctrl+K)"),
     ("/theme", "open theme picker (Ctrl+T)"),
+    ("/room", "switch channel (#general, #bugs, #deploy)"),
     ("/git", "share git status / diff / log"),
+    ("/run", "run shell command & share output"),
+    ("/ai", "ask AI about latest code/error"),
+    ("/pin", "pin latest message"),
     ("/paste", "multi-line code snippet"),
     ("/code", "share a code file"),
     ("/send", "send file or folder (Ctrl+F)"),
@@ -310,8 +314,25 @@ def body_parts(text, me=None):
         pre = text[pos:m.start()].strip("\n")
         if pre:
             parts.append(plain(pre))
-        parts.append(Syntax(m.group(2).rstrip("\n"), (m.group(1) or "text").lower(), theme=T["syntax"],
-                            line_numbers=True, word_wrap=True, background_color=T["code"]))
+        lang = (m.group(1) or "text").lower()
+        code_body = m.group(2).rstrip("\n")
+        if lang == "diff":
+            dt = Text()
+            for idx, ln in enumerate(code_body.splitlines(), start=1):
+                num = f"{idx:>3} │ "
+                if ln.startswith("+") and not ln.startswith("+++"):
+                    dt.append(num + ln + "\n", style=f"{T['green']} on {T['code']}")
+                elif ln.startswith("-") and not ln.startswith("---"):
+                    dt.append(num + ln + "\n", style=f"{T['red']} on {T['code']}")
+                elif ln.startswith("@@"):
+                    dt.append(num + ln + "\n", style=f"bold {T['violet']} on {T['code']}")
+                else:
+                    dt.append(num + ln + "\n", style=f"{T['text']} on {T['code']}")
+            dt.rstrip()
+            parts.append(dt)
+        else:
+            parts.append(Syntax(code_body, lang, theme=T["syntax"],
+                                line_numbers=True, word_wrap=True, background_color=T["code"]))
         pos = m.end()
     tail = text[pos:].strip("\n")
     if tail or not parts:
@@ -364,6 +385,17 @@ class MsgButton(Button):
         self.msg_author = author
         self.msg_snippet = snippet
         self.msg_peer = peer
+
+
+class RoomButton(Button):
+    """1-click channel switcher button in the sidebar."""
+
+    can_focus = False
+
+    def __init__(self, room: str, active: bool = False):
+        cls = "room-btn active" if active else "room-btn"
+        super().__init__(f"# {room}", id=f"room-{room}", compact=True, flat=True, classes=cls)
+        self.room = room
 
 
 class OfflineActionButton(Button):
@@ -421,6 +453,9 @@ class MessageBox(Vertical):
                 if "has-code" in self.classes:
                     yield MsgButton("📋", "copy", self.msg_mid, self.msg_author, self.msg_snippet,
                                     self.msg_peer, tooltip="Copy code to clipboard")
+                if self.msg_peer is None:
+                    yield MsgButton("📌", "pin", self.msg_mid, self.msg_author, self.msg_snippet,
+                                    self.msg_peer, tooltip="Pin / unpin message")
                 if self.mine:
                     yield MsgButton(ICONS["edit"], "edit", self.msg_mid, self.msg_author, self.msg_snippet,
                                     self.msg_peer, tooltip="Edit message")
@@ -1365,6 +1400,20 @@ Screen { background: $tc-bg; layers: base overlay; }
 #side { width: 34; background: $tc-panel; border-right: solid $tc-edge; padding: 1 2;
         scrollbar-background: $tc-panel; scrollbar-color: $tc-edge;
         scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
+#channels-head { height: auto; margin-bottom: 0; }
+#channels { height: auto; margin-bottom: 1; }
+.room-btn { min-width: 0; width: 1fr; height: 1; padding: 0 1; margin-bottom: 0;
+            background: transparent; color: $tc-muted; border: none; content-align: left middle; }
+.room-btn:hover { background: $tc-accent 18%; color: $tc-accent; }
+.room-btn.active { background: $tc-accent 22%; color: $tc-accent; text-style: bold; }
+#side-footer { height: auto; margin-top: 1; padding: 0 1; border: round $tc-edge; background: $tc-bg; text-align: center; }
+#pin-bar { display: none; height: 1; background: $tc-panel; border-bottom: solid $tc-edge;
+           padding: 0 2; align-vertical: middle; }
+#pin-bar.show { display: block; }
+#pin-text { width: 1fr; height: 1; color: $tc-amber; }
+#btn-pin-jump, #btn-pin-close { min-width: 5; width: auto; height: 1; padding: 0 1; margin-left: 1;
+                                background: transparent; color: $tc-accent; border: none; }
+#btn-pin-close { color: $tc-muted; }
 #people, #security, #shortcuts { height: auto; padding: 0; margin-bottom: 1; background: transparent; }
 #people { link-style: none; link-style-hover: bold; link-color: $tc-muted; link-color-hover: $tc-accent;
           link-background: transparent; link-background-hover: $tc-accent 15%; margin-bottom: 0; }
@@ -1571,6 +1620,9 @@ class ChatApp(App):
         self._db: ClientDB | None = None
         self.max_mid = 0
         self._gkey_updated = False
+        self.current_room = "general"
+        self.rooms = ["general", "bugs", "deploy", "random"]
+        self.pinned_mids: list[int] = []
         self.input_history: list[str] = []
         self._hist_idx: int | None = None
         self._hist_draft: str = ""
@@ -1701,12 +1753,21 @@ class ChatApp(App):
                 yield Static("", id="p-lock", classes="pill info")
             with Horizontal(id="body"):
                 with VerticalScroll(id="side"):
+                    yield Static(id="channels-head")
+                    with Vertical(id="channels"):
+                        for rm in self.rooms:
+                            yield RoomButton(rm, active=(rm == self.current_room))
                     yield Static(id="people")
                     yield Button("", id="btn-offline", compact=True, flat=True)
                     yield Vertical(id="offline-box")
                     yield Static(id="security")
                     yield Static(id="shortcuts")
+                    yield Static(id="side-footer")
                 with Vertical(id="main"):
+                    with Horizontal(id="pin-bar"):
+                        yield Static("", id="pin-text")
+                        yield Button("Jump", id="btn-pin-jump", compact=True, flat=True)
+                        yield Button("✕", id="btn-pin-close", compact=True, flat=True)
                     yield VerticalScroll(id="chat")
                     with Horizontal(id="jump-bar"):
                         yield Button("↓ Jump to latest", id="btn-jump-bottom", compact=True, flat=True)
@@ -1796,10 +1857,63 @@ class ChatApp(App):
     def render_chrome(self):
         self.render_splash()
         self.refresh_top()
+        self.render_channels()
         self.render_people()
         self.render_security()
         self.render_shortcuts()
+        self.render_side_footer()
+        self.render_pin_bar()
         self.update_mode(self.w_input.value)
+
+    def render_channels(self):
+        t = Text()
+        self._section_head(t, "CHANNELS")
+        t.rstrip()
+        try:
+            self.query_one("#channels-head", Static).update(t)
+            for b in self.query(RoomButton):
+                b.set_class(b.room == self.current_room, "active")
+        except NoMatches:
+            pass
+
+    def render_side_footer(self):
+        t = Text(justify="center")
+        t.append("◆ TERMCHAT · TEAM RAEV\n", style=f"bold {T['accent']}")
+        t.append("E2E · SQLite · Voice · AI", style=T["green"])
+        try:
+            self.query_one("#side-footer", Static).update(t)
+        except NoMatches:
+            pass
+
+    def render_pin_bar(self):
+        try:
+            bar = self.query_one("#pin-bar")
+            lbl = self.query_one("#pin-text", Static)
+        except NoMatches:
+            return
+        pinned = [m for m in self.pinned_mids if m in self.bubbles]
+        if not pinned:
+            bar.remove_class("show")
+            return
+        mid = pinned[-1]
+        bub, _ = self.bubbles[mid]
+        snip = getattr(bub, "msg_snippet", "") or "Pinned message"
+        author = getattr(bub, "msg_author", "")
+        lbl.update(Text.assemble(("📌 Pinned ", f"bold {T['amber']}"), (f"{author}: ", f"bold {color_for(author)}"), (snip, T["text"])))
+        bar.add_class("show")
+
+    async def switch_room(self, room: str):
+        r = room.strip().lstrip("#").lower()[:24] or "general"
+        if r not in self.rooms:
+            self.rooms.append(r)
+            try:
+                await self.query_one("#channels", Vertical).mount(RoomButton(r, active=True))
+            except Exception:
+                pass
+        self.current_room = r
+        self.render_channels()
+        self.refresh_top()
+        await self.rebuild_chat()
 
     def _section_head(self, t: Text, title: str):
         t.append(f"{title}\n", style=f"bold {T['faint']}")
@@ -1942,7 +2056,7 @@ class ChatApp(App):
         w.set_classes(f"pill {kind}")
 
     def refresh_top(self):
-        brand = Text.assemble(("◆ TermChat", f"bold {T['accent']}"), ("   #team-chat", f"bold {T['text']}"),
+        brand = Text.assemble(("◆ TermChat", f"bold {T['accent']}"), (f"   #{self.current_room}", f"bold {T['text']}"),
                               (f"   ·  {self.username} @ {self.display_addr}", T["faint"]))
         self.query_one("#brand", Static).update(brand)
         new = self.query_one("#p-new", Static)
@@ -2269,6 +2383,8 @@ class ChatApp(App):
         k = s["k"]
         if k == "chat":
             d = s["d"]
+            if (d.get("room") or "general") != self.current_room:
+                return
             head, body, cls, mine, can_act, snippet = self.build_chat(d)
             mid = d.get("mid")
             bub = MessageBox(head, body, classes=f"b {cls}", mid=mid, author=d["name"],
@@ -2317,6 +2433,8 @@ class ChatApp(App):
                 t.append("\n" + s["extra"], style=T["faint"])
             self.mount_row(Bubble(t, classes="b file"), s.get("side", "left"))
         elif k == "voice":
+            if s.get("room") and s.get("room") != self.current_room:
+                return
             t = Text()
             t.append(f"{ICONS['mic']} VOICE MESSAGE", style=f"bold {T['green']}")
             t.append(f"  {s['sub']}  ◆\n", style=T["muted"])
@@ -2371,6 +2489,7 @@ class ChatApp(App):
         self._clear_jump_bar()
         for s in self.items:
             self.render_item(s)
+        self.render_pin_bar()
         self.call_after_refresh(self.w_chat.scroll_end, animate=False)
 
     def refresh_bubble(self, mid):
@@ -2668,6 +2787,17 @@ class ChatApp(App):
                 self.reactions[int(k)] = v
                 self.refresh_bubble(int(k))
             self._save_local_state()
+        elif t == "pins":
+            self.pinned_mids = [int(m) for m in d.get("mids", [])]
+            self.render_pin_bar()
+        elif t == "pin":
+            mid = int(d.get("mid", 0))
+            if d.get("pinned"):
+                if mid not in self.pinned_mids:
+                    self.pinned_mids.append(mid)
+            elif mid in self.pinned_mids:
+                self.pinned_mids.remove(mid)
+            self.render_pin_bar()
         elif t == "dm_react":
             mid = int(d.get("mid", 0))
             emoji = d.get("emoji", "")
@@ -2815,9 +2945,9 @@ class ChatApp(App):
         if len(text.encode()) > MAX_TEXT_BYTES:
             self.add_error(f"Message too long ({len(text.encode())} bytes, max {MAX_TEXT_BYTES}). Use /send for big files")
         elif self.gkey:
-            await self.ws.send(json.dumps({"type": "chat", "ct": seal(self.gkey, text)}))
+            await self.ws.send(json.dumps({"type": "chat", "room": self.current_room, "ct": seal(self.gkey, text)}))
         else:
-            await self.ws.send(json.dumps({"type": "chat", "text": text}))
+            await self.ws.send(json.dumps({"type": "chat", "room": self.current_room, "text": text}))
 
     async def send_file(self, target, path_str):
         p = Path(str(path_str).strip().strip('"').strip("'")).expanduser()
@@ -2957,11 +3087,12 @@ class ChatApp(App):
         who = f"@{target}" if target else "everyone"
         dur_str = fmt_duration(dur)
         raw = json.dumps({"f": wav_path.name, "kind": "voice", "dur": round(dur, 2)}).encode() + b"\n" + data
-        msg = {"type": "file", "voice": True, "ct": seal_bytes(key, raw)}
+        msg = {"type": "file", "voice": True, "room": self.current_room, "ct": seal_bytes(key, raw)}
         if target:
             msg["to"] = target
         await self.ws.send(json.dumps(msg))
         self.push({"k": "voice", "sub": f"to {who}", "side": "right",
+                   "room": None if target else self.current_room,
                    "dur": dur_str, "dur_sec": round(dur, 2), "kb": len(data) // 1024 + 1, "path": str(wav_path)})
         self._save_local_state()
 
@@ -3085,6 +3216,11 @@ class ChatApp(App):
 
     async def on_button_pressed(self, event: Button.Pressed):
         btn = event.button
+        if isinstance(btn, RoomButton):
+            self.run_worker(self.switch_room(btn.room), group="ui")
+            if not self.splash_open:
+                self.w_input.focus()
+            return
         if isinstance(btn, ReactPillButton):
             if self.joined and btn.msg_mid is not None:
                 payload = {"type": "react", "mid": btn.msg_mid, "emoji": btn.emoji}
@@ -3141,6 +3277,9 @@ class ChatApp(App):
                         self.notify("Copied code to clipboard", title="Copied", timeout=2)
                 if not self.splash_open:
                     self.w_input.focus()
+            elif btn.action_kind == "pin":
+                if self.joined and btn.msg_mid is not None:
+                    self.run_worker(self.send_json({"type": "pin", "mid": btn.msg_mid}), group="net")
             elif btn.action_kind == "edit":
                 entry = self.bubbles.get(btn.msg_mid)
                 if not entry:
@@ -3245,6 +3384,15 @@ class ChatApp(App):
             self.finish_voice(send=False)
             if not self.splash_open:
                 self.w_input.focus()
+        elif bid == "btn-pin-jump":
+            pinned = [m for m in self.pinned_mids if m in self.bubbles]
+            if pinned:
+                self.jump_to_message(pinned[-1])
+        elif bid == "btn-pin-close":
+            try:
+                self.query_one("#pin-bar").remove_class("show")
+            except NoMatches:
+                pass
         elif bid == "btn-send":
             val = self.w_input.value
             self.w_input.value = ""
@@ -3283,6 +3431,54 @@ class ChatApp(App):
             self.action_about()
         elif cmd == "/clear":
             self.action_clear()
+        elif cmd == "/room":
+            if arg:
+                await self.switch_room(arg)
+            else:
+                self.add_info("CHANNELS", [[(f"# {r}" + ("  (current)" if r == self.current_room else ""), "accent")] for r in self.rooms]
+                              + [[("Use:  /room bugs  or click a channel in the sidebar", "faint")]])
+        elif cmd == "/pin":
+            if self.group_log and self.joined:
+                await self.send_json({"type": "pin", "mid": self.group_log[-1][0]})
+            else:
+                self.add_error("No group message to pin yet")
+        elif cmd == "/run":
+            if not arg:
+                self.add_error("Usage: /run <command>   (e.g. /run python -V)")
+                return
+            import subprocess
+            try:
+                res = await asyncio.to_thread(
+                    subprocess.run, arg, shell=True, capture_output=True, text=True, timeout=8.0
+                )
+                out = ((res.stdout or "") + (res.stderr or "")).strip() or f"(exit {res.returncode})"
+            except Exception as e:
+                self.add_error(f"/run failed: {e}")
+                return
+            if self.joined:
+                await self.send_snippet(f"$ {arg}", "bash", out)
+            else:
+                self.add_info(f"$ {arg}", [[(ln, "text")] for ln in out.splitlines()[:12]])
+        elif cmd == "/ai":
+            if not arg:
+                self.add_info("AI ASSISTANT", [
+                    [("Usage: ", "faint"), ("/ai explain  |  /ai fix <question>  |  /ai share <question>", "accent")],
+                    [("Backends: ", "faint"), ("GEMINI_API_KEY, OPENAI_API_KEY, or local Ollama (localhost:11434)", "text")],
+                ])
+                return
+            share_out = False
+            prompt = arg
+            if arg.lower().startswith("share "):
+                share_out = True
+                prompt = arg[6:].strip()
+            ctx = ""
+            for s in reversed(self.items):
+                if s.get("k") == "chat":
+                    txt, tag = self.read_group(s["d"])
+                    if tag != "(locked)" and txt.strip():
+                        ctx = txt.strip()[:2000]
+                        break
+            self.run_worker(self._run_ai_query(prompt, ctx, share=share_out), group="ai")
         elif cmd in ("/search", "/find"):
             self.action_search_chat(arg)
         elif cmd == "/git":
@@ -3518,6 +3714,49 @@ class ChatApp(App):
             return self._get_db().search_messages(query)
         except Exception:
             return []
+
+    async def _run_ai_query(self, prompt: str, context: str, share: bool = False):
+        full_prompt = f"{prompt}\n\nLatest chat context:\n{context}" if context else prompt
+
+        def _call_ai() -> str:
+            import urllib.request
+            gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+            openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+            if gemini_key:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}"
+                body = json.dumps({"contents": [{"parts": [{"text": full_prompt}]}]}).encode()
+                req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    data = json.loads(resp.read().decode())
+                return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+            if openai_key:
+                url = "https://api.openai.com/v1/chat/completions"
+                body = json.dumps({"model": "gpt-4o-mini", "messages": [{"role": "user", "content": full_prompt}]}).encode()
+                req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {openai_key}"})
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    data = json.loads(resp.read().decode())
+                return data["choices"][0]["message"]["content"].strip()
+            # Fallback to local Ollama
+            url = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/generate")
+            model = os.environ.get("OLLAMA_MODEL", "llama3.2")
+            body = json.dumps({"model": model, "prompt": full_prompt, "stream": False}).encode()
+            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                data = json.loads(resp.read().decode())
+            return str(data.get("response", "")).strip()
+
+        try:
+            ans = await asyncio.to_thread(_call_ai)
+        except Exception as e:
+            self.add_error(f"AI unavailable ({e}). Set GEMINI_API_KEY, OPENAI_API_KEY, or run Ollama locally.")
+            return
+        if not ans:
+            self.add_error("AI returned an empty response")
+            return
+        if share and self.joined:
+            await self.send_group(f"🤖 AI ({prompt[:40]}):\n{ans[:3500]}")
+        else:
+            self.add_info("AI ASSISTANT", [[(ln, "text")] for ln in ans.splitlines()[:18]])
 
     def action_search_chat(self, initial_query: str = ""):
         def on_jump(mid):
