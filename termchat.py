@@ -16,6 +16,8 @@ from pathlib import Path
 from invite import encode_invite, ensure_venv, lan_ip, parse_address
 
 CONFIG = Path.home() / ".termchat.json"      # remembers server address + name (never the password)
+# Set this once after deploying (e.g. "wss://termchat-relay.onrender.com") so teammates only enter name + password:
+DEFAULT_SERVER_URL = os.environ.get("TERMCHAT_SERVER", "")
 
 
 def load():
@@ -47,8 +49,14 @@ def join():
     cfg = load()
     default_no_tls = os.environ.get("TERMCHAT_NO_TLS") == "1"
     ep = None
+    if DEFAULT_SERVER_URL and "--ask-server" not in sys.argv:
+        try:
+            ep = parse_address(DEFAULT_SERVER_URL, default_no_tls=default_no_tls)
+            print(f"Server: {ep.display}")
+        except ValueError:
+            ep = None
     while ep is None:
-        raw = ask("Internet wss:// URL, invite code, or server address", cfg.get("host", "localhost"))
+        raw = ask("Internet wss:// URL, invite code, or server address", cfg.get("host") or "localhost")
         try:
             ep = parse_address(raw, default_no_tls=default_no_tls)
         except ValueError as e:

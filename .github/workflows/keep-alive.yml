@@ -1,0 +1,14 @@
+name: Keep Relay Warm
+
+on:
+  schedule:
+    - cron: "*/14 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    if: ${{ vars.TERMCHAT_HEALTH_URL != '' }}
+    steps:
+      - name: Ping /health endpoint
+        run: curl -fsS --max-time 30 "${{ vars.TERMCHAT_HEALTH_URL }}"

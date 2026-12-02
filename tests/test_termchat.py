@@ -1,0 +1,201 @@
+import asyncio
+import hashlib
+import importlib
+import io
+import json
+import os
+import socket
+import ssl
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import invite
+import tunnel
+import ui_client
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class UnitTests(unittest.TestCase):
+    def test_parse_address(self):
+        code = invite.encode_invite("192.168.1.11", 8765)
+        ep = invite.parse_address(code)
+        self.assertEqual((ep.scheme, ep.host, ep.port, ep.verify_ca, ep.is_invite),
+                         ("wss", "192.168.1.11", "8765", False, True))
+
+        ep_pub = invite.parse_address("https://termchat-relay.onrender.com/")
+        self.assertEqual((ep_pub.scheme, ep_pub.host, ep_pub.port, ep_pub.verify_ca),
+                         ("wss", "termchat-relay.onrender.com", "443", True))
+        self.assertEqual(ep_pub.url, "wss://termchat-relay.onrender.com")
+
+        ep_ws = invite.parse_address("ws://localhost:8765")
+        self.assertEqual((ep_ws.scheme, ep_ws.host, ep_ws.port, ep_ws.verify_ca),
+                         ("ws", "localhost", "8765", False))
+
+    def test_tunnel_extract(self):
+        self.assertEqual(
+            tunnel.extract_tunnel_url("\x1b[32mhttps://53e51797a1ed78.app.lhr.life\x1b[0m", "ssh"),
+            "wss://53e51797a1ed78.app.lhr.life",
+        )
+        self.assertIsNone(tunnel.extract_tunnel_url("https://admin.localhost.run/", "ssh"))
+        self.assertEqual(
+            tunnel.extract_tunnel_url("https://warm-river-42.trycloudflare.com", "cloudflare"),
+            "wss://warm-river-42.trycloudflare.com",
+        )
+
+    def test_reply_and_folder_helpers(self):
+        framed = ui_client.encode_reply("ok!", {"mid": 5, "author": "bob", "snippet": "hello  world"})
+        hdr, body = ui_client.decode_reply(framed)
+        self.assertEqual(hdr, {"mid": 5, "by": "bob", "q": "hello world"})
+        self.assertEqual(body, "ok!")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "pkg"
+            (src / "sub").mkdir(parents=True)
+            (src / ".git").mkdir()
+            (src / "a.py").write_text("x = 1\n", encoding="utf-8")
+            (src / "sub" / "b.txt").write_text("hi\n", encoding="utf-8")
+            (src / ".git" / "cfg").write_text("skip", encoding="utf-8")
+
+            zbytes, count, _ = ui_client.pack_folder(src)
+            self.assertEqual(count, 2)
+
+            out = Path(tmp) / "out"
+            self.assertEqual(ui_client.extract_folder_safe(zbytes, out), 2)
+            self.assertEqual((out / "a.py").read_text(encoding="utf-8"), "x = 1\n")
+            self.assertFalse((out / ".git").exists())
+
+            bad = io.BytesIO()
+            with zipfile.ZipFile(bad, "w") as zf:
+                zf.writestr("../evil.txt", "nope")
+            with self.assertRaises(ValueError):
+                ui_client.extract_folder_safe(bad.getvalue(), Path(tmp) / "safe")
+
+
+class IntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cloud_health_and_ws_relay(self):
+        from websockets.asyncio.client import connect
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["TERMCHAT_NO_TLS"] = "1"
+            os.environ["TERMCHAT_DATA"] = str(Path(tmp) / "data.json")
+            import server
+            importlib.reload(server)
+
+            port = _free_port()
+            ready = asyncio.Event()
+            srv = asyncio.create_task(server.main(port=port, host="127.0.0.1", on_ready=ready.set))
+            await ready.wait()
+            try:
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                writer.write(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                await writer.drain()
+                resp = (await reader.read()).decode("utf-8", errors="replace")
+                writer.close()
+                await writer.wait_closed()
+                self.assertIn("200 OK", resp.splitlines()[0])
+                self.assertIn("TermChat relay is running.", resp)
+
+                async with connect(f"ws://127.0.0.1:{port}") as ws1, connect(f"ws://127.0.0.1:{port}") as ws2:
+                    await ws1.send(json.dumps({"type": "join", "name": "alice", "pub": "p1"}))
+                    self.assertEqual(json.loads(await ws1.recv())["type"], "users")
+                    await ws2.send(json.dumps({"type": "join", "name": "bob", "pub": "p2"}))
+                    self.assertEqual(json.loads(await ws2.recv())["type"], "users")
+
+                    await ws1.send(json.dumps({"type": "chat", "text": "ci test"}))
+                    while True:
+                        m = json.loads(await asyncio.wait_for(ws2.recv(), timeout=3))
+                        if m.get("type") == "chat":
+                            self.assertEqual(m["text"], "ci test")
+                            break
+            finally:
+                os.environ.pop("TERMCHAT_NO_TLS", None)
+                srv.cancel()
+                await asyncio.gather(srv, return_exceptions=True)
+
+    async def test_ui_react_reply_and_themes(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+        from websockets.asyncio.client import connect
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            os.environ["TERMCHAT_NO_TLS"] = "1"
+            os.environ["TERMCHAT_DATA"] = str(tp / "data.json")
+            old_home = os.environ.get("HOME")
+            os.environ["HOME"] = str(tp / "home")
+            (tp / "home").mkdir()
+            try:
+                import server
+                importlib.reload(server)
+                importlib.reload(ui_client)
+
+                port = _free_port()
+                ready = asyncio.Event()
+                srv = asyncio.create_task(server.main(port=port, host="127.0.0.1", on_ready=ready.set))
+                await ready.wait()
+                try:
+                    bpriv = X25519PrivateKey.generate()
+                    bpub = ui_client.b64e(
+                        bpriv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+                    )
+                    gkey = ui_client.group_key("ci-secret")
+                    async with connect(f"ws://127.0.0.1:{port}") as bws:
+                        await bws.send(json.dumps({"type": "join", "name": "bob", "pub": bpub}))
+                        await bws.recv()
+
+                        app = ui_client.ChatApp("127.0.0.1", str(port), "alice", "ci-secret", scheme="ws", verify_ca=False)
+                        async with app.run_test(size=(120, 38)) as pilot:
+                            for _ in range(40):
+                                if app.joined:
+                                    break
+                                await pilot.pause(0.1)
+                            self.assertTrue(app.joined)
+                            await pilot.press("enter")
+                            await pilot.pause(0.1)
+
+                            await bws.send(json.dumps({"type": "chat", "ct": ui_client.seal(gkey, "hello ci")}))
+                            for _ in range(30):
+                                if list(app.query(ui_client.MessageBox)):
+                                    break
+                                await pilot.pause(0.1)
+                            box = list(app.query(ui_client.MessageBox))[0]
+                            btns = list(box.query(ui_client.MsgButton))
+                            self.assertEqual([b.action_kind for b in btns], ["react", "reply"])
+
+                            await pilot.click(btns[0])
+                            await pilot.pause(0.1)
+                            self.assertIsInstance(app.screen, ui_client.ReactScreen)
+                            await pilot.click("#em-0")
+                            await pilot.pause(0.2)
+                            for _ in range(20):
+                                if app.reactions.get(box.msg_mid, {}).get("👍") == ["alice"]:
+                                    break
+                                await pilot.pause(0.05)
+                            self.assertEqual(app.reactions[box.msg_mid]["👍"], ["alice"])
+
+                            await app.submit_text("/theme dracula")
+                            await pilot.pause(0.15)
+                            self.assertEqual(app.theme_name, "dracula")
+                finally:
+                    srv.cancel()
+                    await asyncio.gather(srv, return_exceptions=True)
+            finally:
+                os.environ.pop("TERMCHAT_NO_TLS", None)
+                if old_home is not None:
+                    os.environ["HOME"] = old_home
+
+
+if __name__ == "__main__":
+    unittest.main()
