@@ -1053,6 +1053,55 @@ class ChatApp(App):
         except OSError:
             pass
 
+    def _state_path(self) -> Path:
+        h = hashlib.sha256(f"{self.username}@{self.host}:{self.port}".encode()).hexdigest()[:12]
+        safe = re.sub(r"[^a-z0-9_-]", "_", self.username)
+        return IDENTITY_DIR / f"state_{safe}_{h}.json"
+
+    def _load_local_state(self) -> list[dict]:
+        try:
+            d = json.loads(self._state_path().read_text(encoding="utf-8"))
+        except Exception:
+            return []
+        self.keys.update(d.get("keys", {}))
+        for k, v in d.get("reactions", {}).items():
+            try:
+                self.reactions[int(k)] = v
+            except (TypeError, ValueError):
+                pass
+        for k, v in d.get("seen_by", {}).items():
+            try:
+                self.seen_by[int(k)] = v
+            except (TypeError, ValueError):
+                pass
+        if "receipts" in d:
+            self.receipts = bool(d["receipts"])
+        if d.get("theme") in THEMES:
+            self.apply_theme_vars(d["theme"])
+        items = d.get("items", [])
+        return items if isinstance(items, list) else []
+
+    def _save_local_state(self):
+        try:
+            IDENTITY_DIR.mkdir(parents=True, exist_ok=True)
+            saved_items = [s for s in self.items if s.get("k") in ("chat", "private", "file")][-300:]
+            payload = {
+                "theme": self.theme_name,
+                "receipts": self.receipts,
+                "keys": self.keys,
+                "reactions": {str(k): v for k, v in self.reactions.items() if v},
+                "seen_by": {str(k): v for k, v in self.seen_by.items()},
+                "items": saved_items,
+            }
+            path = self._state_path()
+            tmp = path.with_suffix(".tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(payload))
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
     # ------------------------------------------------------------ layout
     def compose(self) -> ComposeResult:
         with Vertical(id="root"):
@@ -1106,10 +1155,27 @@ class ChatApp(App):
                 self.apply_theme_vars(name)
         except OSError:
             pass
+        saved_items = self._load_local_state()
         self.w_input.disabled = True
         self.render_chrome()
         self.items.append({"k": "welcome"})
         self.render_item(self.items[0])
+        for s in saved_items:
+            k = s.get("k")
+            if k == "chat" and isinstance(s.get("d"), dict):
+                mid = s["d"].get("mid")
+                if mid is not None:
+                    self.seen_ids.add(("c", mid))
+                    self.group_log.append((mid, s["d"].get("name", "")))
+            elif k == "private" and isinstance(s.get("d"), dict):
+                mid = s["d"].get("mid")
+                if mid is not None:
+                    self.seen_ids.add(("p", mid))
+            self.items.append(s)
+            self.render_item(s)
+        if saved_items:
+            self.refresh_top()
+            self.call_after_refresh(self.w_chat.scroll_end, animate=False)
         self.set_timer(1.6, self.min_splash_over)
         self.set_timer(7.0, self.close_splash)
         self.set_interval(0.8, self.tick)
@@ -1759,6 +1825,12 @@ class ChatApp(App):
             mid = d.get("mid")
             if mid is not None:
                 if ("c", mid) in self.seen_ids:
+                    entry = self.bubbles.get(mid)
+                    if entry and d != entry[1]["d"]:
+                        entry[1]["d"].clear()
+                        entry[1]["d"].update(d)
+                        self.refresh_bubble(mid)
+                        self._save_local_state()
                     return
                 self.seen_ids.add(("c", mid))
                 self.group_log.append((mid, d["name"]))
@@ -1772,6 +1844,7 @@ class ChatApp(App):
                     self.bell()
                     self.notify(f"{d['name']} mentioned you", title="Mention", timeout=4)
             self.push({"k": "chat", "d": d})
+            self._save_local_state()
         elif t == "private":
             mid = d.get("mid")
             if mid is not None:
@@ -1792,6 +1865,7 @@ class ChatApp(App):
                     else:
                         self.send_seen(mid, d["frm"])
             self.push({"k": "private", "d": d})
+            self._save_local_state()
         elif t == "system":
             text = d["text"]
             if self.was_joined and (text in ("--- recent group messages ---", "--- end of history ---")
@@ -1805,6 +1879,7 @@ class ChatApp(App):
             self.online = set(d["users"])
             self.render_people()
             self.refresh_top()
+            self._save_local_state()
         elif t == "server_info":
             self.public_url = d.get("public_url") or (self.ws_url if self.verify_ca else None)
             self.render_security()
@@ -1812,6 +1887,7 @@ class ChatApp(App):
             for k, v in d.get("data", {}).items():
                 self.reactions[int(k)] = v
                 self.refresh_bubble(int(k))
+            self._save_local_state()
         elif t == "dm_react":
             mid = int(d.get("mid", 0))
             emoji = d.get("emoji", "")
@@ -1825,6 +1901,7 @@ class ChatApp(App):
                 if not who:
                     del self.reactions[mid][emoji]
                 self.refresh_bubble(mid)
+                self._save_local_state()
         elif t == "edit":
             mid = int(d.get("mid", 0))
             entry = self.bubbles.get(mid)
@@ -1837,6 +1914,7 @@ class ChatApp(App):
                     s["d"]["text"] = d["text"]
                 s["d"]["edited"] = True
                 self.refresh_bubble(mid)
+                self._save_local_state()
         elif t == "delete":
             mid = int(d.get("mid", 0))
             entry = self.bubbles.get(mid)
@@ -1846,9 +1924,11 @@ class ChatApp(App):
                 s["d"]["deleted"] = True
                 self.reactions.pop(mid, None)
                 self.refresh_bubble(mid)
+                self._save_local_state()
         elif t == "seen":
             self.seen_by[d["mid"]] = d["frm"]
             self.refresh_bubble(d["mid"])
+            self._save_local_state()
         elif t == "typing":
             self.typing[d["name"]] = time.time()
         elif t == "error":
@@ -2020,6 +2100,7 @@ class ChatApp(App):
         self.refresh_css()
         self.render_chrome()
         await self.rebuild_chat()
+        self._save_local_state()
 
     def apply_theme_vars(self, name):
         self.theme_name = name
@@ -2289,6 +2370,7 @@ class ChatApp(App):
         self.group_log.clear()
         self.w_chat.remove_children()
         self.refresh_top()
+        self._save_local_state()
 
     def action_complete(self):
         try:

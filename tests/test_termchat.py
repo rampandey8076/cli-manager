@@ -273,6 +273,26 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                             await pilot.click(unhide_btns[0])
                             await pilot.pause(0.1)
                             self.assertNotIn("bob", app.hidden_offline)
+
+                            # Send a private DM to bob so we verify DMs + theme + group msgs persist across restarts
+                            await app.submit_text("@bob saved dm")
+                            for _ in range(30):
+                                if any(s.get("k") == "private" for s in app.items):
+                                    break
+                                await pilot.pause(0.05)
+                            self.assertTrue(any(s.get("k") == "private" for s in app.items))
+
+                        # Relaunch a fresh ChatApp for alice -> restores theme, group msgs, private DMs, keys
+                        app2 = ui_client.ChatApp("127.0.0.1", str(port), "alice", "ci-secret", scheme="ws", verify_ca=False)
+                        async with app2.run_test(size=(120, 38)) as pilot2:
+                            for _ in range(40):
+                                if app2.joined:
+                                    break
+                                await pilot2.pause(0.1)
+                            self.assertEqual(app2.theme_name, "dracula")
+                            self.assertTrue(any(s.get("k") == "private" for s in app2.items))
+                            chat_mids = [s["d"]["mid"] for s in app2.items if s.get("k") == "chat"]
+                            self.assertEqual(len(chat_mids), len(set(chat_mids)))
                 finally:
                     srv.cancel()
                     await asyncio.gather(srv, return_exceptions=True)
