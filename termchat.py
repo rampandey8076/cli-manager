@@ -57,7 +57,7 @@ def _auto_update():
         return
     try:
         before = subprocess.check_output([git_bin, "-C", str(repo), "rev-parse", "HEAD"], timeout=2, stderr=subprocess.DEVNULL).strip()
-        subprocess.run([git_bin, "-C", str(repo), "pull", "--ff-only", "--quiet"], timeout=4, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([git_bin, "-C", str(repo), "pull", "--ff-only", "--quiet"], timeout=1.5, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         after = subprocess.check_output([git_bin, "-C", str(repo), "rev-parse", "HEAD"], timeout=2, stderr=subprocess.DEVNULL).strip()
         if after and after != before:
             print("Updated TermChat to latest version.")
@@ -85,9 +85,9 @@ def _check_server_password(ep, pw_tag: str):
                 ctx.verify_mode = ssl.CERT_NONE
                 kw["ssl"] = ctx
         try:
-            async with connect(ep.ws_url, open_timeout=5, **kw) as ws:
+            async with connect(ep.ws_url, open_timeout=2.5, **kw) as ws:
                 await ws.send(json.dumps({"type": "check_pw", "pw_tag": pw_tag}))
-                raw = await asyncio.wait_for(ws.recv(), timeout=3)
+                raw = await asyncio.wait_for(ws.recv(), timeout=2.0)
                 d = json.loads(raw)
                 if d.get("type") == "pw_check":
                     return bool(d.get("ok"))
@@ -149,6 +149,7 @@ def join():
             scheme=ep.scheme,
             verify_ca=ep.verify_ca,
             path=ep.path,
+            gkey=gkey,
         )
         app.run()
         if app.return_code == BAD_PASSWORD_EXIT:
