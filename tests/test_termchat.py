@@ -321,9 +321,30 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                                     break
                                 await pilot2.pause(0.1)
                             self.assertEqual(app2.theme_name, "dracula")
+                            self.assertEqual(app2.get_css_variables()["tc-bg"], ui_client.THEMES["dracula"]["bg"])
                             self.assertTrue(any(s.get("k") == "private" for s in app2.items))
                             chat_mids = [s["d"]["mid"] for s in app2.items if s.get("k") == "chat"]
                             self.assertEqual(len(chat_mids), len(set(chat_mids)))
+
+                        # Wrong password check_pw & ChatApp exit with BAD_PASSWORD_EXIT
+                        async with connect(f"ws://127.0.0.1:{port}") as pws:
+                            wrong_tag = ui_client.pw_verify_tag(ui_client.group_key("wrong-pw"))
+                            await pws.send(json.dumps({"type": "check_pw", "pw_tag": wrong_tag}))
+                            res = json.loads(await asyncio.wait_for(pws.recv(), timeout=2))
+                            self.assertEqual(res, {"type": "pw_check", "ok": False})
+                        async with connect(f"ws://127.0.0.1:{port}") as pws2:
+                            right_tag = ui_client.pw_verify_tag(ui_client.group_key("ci-secret"))
+                            await pws2.send(json.dumps({"type": "check_pw", "pw_tag": right_tag}))
+                            res2 = json.loads(await asyncio.wait_for(pws2.recv(), timeout=2))
+                            self.assertEqual(res2, {"type": "pw_check", "ok": True})
+
+                        app_bad = ui_client.ChatApp("127.0.0.1", str(port), "charlie", "wrong-pw", scheme="ws", verify_ca=False)
+                        async with app_bad.run_test(size=(120, 38)) as pilot_bad:
+                            for _ in range(30):
+                                if app_bad.return_code is not None:
+                                    break
+                                await pilot_bad.pause(0.1)
+                            self.assertEqual(app_bad.return_code, ui_client.BAD_PASSWORD_EXIT)
                 finally:
                     srv.cancel()
                     await asyncio.gather(srv, return_exceptions=True)

@@ -65,6 +65,15 @@ def group_key(password):
     return Scrypt(salt=b"termchat-team-v1", length=32, n=2**14, r=8, p=1).derive(password.encode())
 
 
+BAD_PASSWORD_EXIT = 42
+
+
+def pw_verify_tag(gkey: bytes | None) -> str:
+    if not gkey:
+        return ""
+    return hashlib.sha256(b"termchat-pw-verify-v1" + gkey).hexdigest()[:32]
+
+
 def seal_bytes(key, data):
     nonce = os.urandom(12)
     return b64e(nonce + ChaCha20Poly1305(key).encrypt(nonce, data, None))
@@ -1109,6 +1118,9 @@ class ChatApp(App):
         self.rec_path = None
         self.rec_start = 0.0
         self._rec_timer_tick = -1
+        self._syncing_history = False
+        self._history_enc_total = 0
+        self._history_enc_ok = 0
 
     def _load_hidden_offline(self) -> set[str]:
         try:
@@ -1184,7 +1196,7 @@ class ChatApp(App):
     def _write_local_state_now(self):
         try:
             IDENTITY_DIR.mkdir(parents=True, exist_ok=True)
-            saved_items = [s for s in self.items if s.get("k") in ("chat", "private", "file")][-300:]
+            saved_items = [s for s in self.items if s.get("k") in ("chat", "private", "file", "voice")][-300:]
             payload = {
                 "theme": self.theme_name,
                 "receipts": self.receipts,
@@ -1272,6 +1284,7 @@ class ChatApp(App):
         except OSError:
             pass
         saved_items = self._load_local_state()
+        self.refresh_css()
         self.w_input.disabled = True
         self.render_chrome()
         self.items.append({"k": "welcome"})
@@ -1889,7 +1902,8 @@ class ChatApp(App):
                     self.steps["tls"] = "ok"
                     self.render_splash()
                 self.ws = ws
-                await ws.send(json.dumps({"type": "join", "name": self.username, "pub": self.pub}))
+                await ws.send(json.dumps({"type": "join", "name": self.username, "pub": self.pub,
+                                          "pw_tag": pw_verify_tag(self.gkey)}))
                 async for raw in ws:
                     d = json.loads(raw)
                     if not self.joined and d.get("type") == "users":
@@ -1978,6 +1992,10 @@ class ChatApp(App):
             mine = d["name"] == self.username
             self.typing.pop(d["name"], None)
             text, tag = self.read_group(d)
+            if self._syncing_history and d.get("ct") and not d.get("deleted"):
+                self._history_enc_total += 1
+                if tag != "(locked)":
+                    self._history_enc_ok += 1
             live = time.time() - (d.get("ts") or 0) < 30
             if not mine:
                 self.note_unread()
@@ -2009,6 +2027,16 @@ class ChatApp(App):
             self._save_local_state()
         elif t == "system":
             text = d["text"]
+            if text == "--- recent group messages ---":
+                self._syncing_history = True
+                self._history_enc_total = 0
+                self._history_enc_ok = 0
+            elif text == "--- end of history ---":
+                self._syncing_history = False
+                if self._history_enc_total > 0 and self._history_enc_ok == 0:
+                    self.fatal = True
+                    self.exit(return_code=BAD_PASSWORD_EXIT)
+                    return
             if self.was_joined and (text in ("--- recent group messages ---", "--- end of history ---")
                                     or text == f"{self.username} joined"):
                 return
@@ -2073,6 +2101,10 @@ class ChatApp(App):
         elif t == "typing":
             self.typing[d["name"]] = time.time()
         elif t == "error":
+            if d.get("code") == "bad_password":
+                self.fatal = True
+                self.exit(return_code=BAD_PASSWORD_EXIT)
+                return
             if not self.joined and "already online" not in d["text"]:
                 self.fatal = True
             self.add_error(d["text"])

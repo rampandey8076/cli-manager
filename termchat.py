@@ -69,6 +69,35 @@ def _auto_update():
         pass
 
 
+def _check_server_password(ep, pw_tag: str):
+    """Return False if server explicitly rejects pw_tag, True/None otherwise."""
+    import ssl
+    from websockets.asyncio.client import connect
+
+    async def _probe():
+        kw = {}
+        if ep.scheme == "wss":
+            if ep.verify_ca:
+                kw["ssl"] = ssl.create_default_context()
+            else:
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                kw["ssl"] = ctx
+        try:
+            async with connect(ep.ws_url, open_timeout=5, **kw) as ws:
+                await ws.send(json.dumps({"type": "check_pw", "pw_tag": pw_tag}))
+                raw = await asyncio.wait_for(ws.recv(), timeout=3)
+                d = json.loads(raw)
+                if d.get("type") == "pw_check":
+                    return bool(d.get("ok"))
+        except Exception:
+            return None
+        return None
+
+    return asyncio.run(_probe())
+
+
 def join():
     _auto_update()
     cfg = load()
@@ -94,18 +123,41 @@ def join():
         name = ask("Your name", cfg.get("name", ""))
         if " " in name:
             print("Name can't contain spaces.")
-    password = os.environ.get("TERMCHAT_PASSWORD") or getpass("Team password (hidden, Enter = none): ")
     save({"host": ep.save_value, "name": name})
-    from ui_client import ChatApp
-    ChatApp(
-        ep.host,
-        ep.port,
-        name,
-        password,
-        scheme=ep.scheme,
-        verify_ca=ep.verify_ca,
-        path=ep.path,
-    ).run()
+    from ui_client import BAD_PASSWORD_EXIT, ChatApp, group_key, pw_verify_tag
+
+    env_pw = os.environ.get("TERMCHAT_PASSWORD")
+    for attempt in range(1, 4):
+        if env_pw is not None and attempt == 1:
+            password = env_pw
+        elif attempt == 1:
+            password = getpass("Write password to enter (hidden, Enter = none): ")
+        else:
+            password = getpass(f"Write password to enter (attempt {attempt}/3): ")
+        gkey = group_key(password) if password else None
+        if _check_server_password(ep, pw_verify_tag(gkey)) is False:
+            if attempt < 3:
+                print("Wrong password. Please try again.")
+                continue
+            print("Wrong password (3/3 attempts). Exiting.")
+            raise SystemExit(1)
+        app = ChatApp(
+            ep.host,
+            ep.port,
+            name,
+            password,
+            scheme=ep.scheme,
+            verify_ca=ep.verify_ca,
+            path=ep.path,
+        )
+        app.run()
+        if app.return_code == BAD_PASSWORD_EXIT:
+            if attempt < 3:
+                print("Wrong password. Please try again.")
+                continue
+            print("Wrong password (3/3 attempts). Exiting.")
+            raise SystemExit(1)
+        break
 
 
 def _parse_serve_args(argv, force_public=False):

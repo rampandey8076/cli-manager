@@ -41,7 +41,7 @@ KEYS = {}         # name -> public key                        (everyone who ever
 HISTORY = []      # last group messages (JSON strings)
 INBOX = {}        # name -> [JSON strings] waiting for an offline user
 REACTIONS = {}    # str(mid) -> {emoji: [names]}   (only for messages still in HISTORY)
-STATE = {"next": 1}
+STATE = {"next": 1, "pw_tag": ""}
 PUBLIC_URL = {"url": None}
 MAX_LEN = 24000
 MAX_FILE = 4_000_000
@@ -83,6 +83,7 @@ def load():
         INBOX.update(d.get("inbox", {}))
         REACTIONS.update(d.get("reactions", {}))
         STATE["next"] = int(d.get("next", 1))
+        STATE["pw_tag"] = str(d.get("pw_tag", ""))
     except FileNotFoundError:
         pass
     except Exception as e:
@@ -93,7 +94,8 @@ def save():
     try:
         tmp = DATA_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps({"keys": KEYS, "history": HISTORY, "inbox": INBOX,
-                                   "reactions": REACTIONS, "next": STATE["next"]}), encoding="utf-8")
+                                   "reactions": REACTIONS, "next": STATE["next"],
+                                   "pw_tag": STATE["pw_tag"]}), encoding="utf-8")
         os.replace(tmp, DATA_FILE)
     except OSError as e:
         print(f"Warning: could not save data ({e}).")
@@ -160,11 +162,22 @@ async def handler(ws):
     name = None
     try:
         data = json.loads(await ws.recv())
+        if data.get("type") == "check_pw":
+            pw_tag = str(data.get("pw_tag", ""))[:64]
+            ok = (not STATE["pw_tag"]) or (pw_tag == STATE["pw_tag"])
+            await ws.send(pack(type="pw_check", ok=ok))
+            return
         name = str(data.get("name", "")).strip().lower()[:20]
         pub = str(data.get("pub", ""))[:200]
+        pw_tag = str(data.get("pw_tag", ""))[:64]
         if not name or " " in name or not pub:
             await ws.send(pack(type="error", text="Invalid name (no spaces) or missing key."))
             return
+        if STATE["pw_tag"] and pw_tag != STATE["pw_tag"]:
+            await ws.send(pack(type="error", code="bad_password", text="Wrong team password."))
+            return
+        if not STATE["pw_tag"] and pw_tag:
+            STATE["pw_tag"] = pw_tag
         if name in KEYS and KEYS[name] != pub:
             await ws.send(pack(type="error", text=f"'{name}' belongs to a different key (another laptop or "
                                "a lost key file). Pick another name, or ask the server owner to delete "
