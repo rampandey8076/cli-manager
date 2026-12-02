@@ -284,7 +284,7 @@ async def handler(ws):
 
 def health_check(connection, request):
     if request.headers.get("Upgrade", "").lower() != "websocket":
-        return connection.respond(HTTPStatus.OK, "TermChat relay is running.\n")
+        return connection.respond(HTTPStatus.OK, "TermChat relay is running. (v2)\n")
     return None
 
 
