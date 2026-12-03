@@ -3,6 +3,7 @@ import importlib.util
 import ipaddress
 import os
 import socket
+import ssl
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -182,3 +183,19 @@ def parse_invite(code):
         return None
     b = n.to_bytes(6, "big")
     return ".".join(str(x) for x in b[:4]), int.from_bytes(b[4:], "big")
+
+
+def verified_ssl_context() -> ssl.SSLContext:
+    """Return a TLS client context with a working CA bundle (handles macOS python.org builds)."""
+    if os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
+        return ssl.create_default_context()
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        pass
+    ctx = ssl.create_default_context()
+    paths = ssl.get_default_verify_paths()
+    if not paths.cafile and not paths.capath and Path("/etc/ssl/cert.pem").is_file():
+        ctx.load_verify_locations(cafile="/etc/ssl/cert.pem")
+    return ctx

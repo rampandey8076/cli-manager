@@ -293,10 +293,22 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                             await pilot.pause(0.1)
                             self.assertNotIsInstance(app.screen, ui_client.SearchScreen)
 
+                            # Pin latest group message -> #pin-bar is visible with non-zero content height
+                            await app.submit_text("/pin")
+                            for _ in range(20):
+                                if app.pinned_mids and app.query_one("#pin-bar").has_class("show"):
+                                    break
+                                await pilot.pause(0.05)
+                            pin_bar = app.query_one("#pin-bar")
+                            self.assertTrue(pin_bar.has_class("show"))
+                            self.assertGreaterEqual(pin_bar.size.height, 1)
+                            self.assertGreaterEqual(pin_bar.outer_size.height, 2)
+                            self.assertGreaterEqual(app.query_one("#pin-text").size.height, 1)
+
                             # Input history (Up/Down) and sidebar toggle (Ctrl+B)
                             app.w_input.focus()
                             await pilot.press("up")
-                            self.assertEqual(app.w_input.value, "/search hello")
+                            self.assertEqual(app.w_input.value, "/pin")
                             await pilot.press("down")
                             self.assertEqual(app.w_input.value, "")
                             await pilot.press("ctrl+b")
@@ -570,6 +582,44 @@ class VoiceAndIconTests(unittest.TestCase):
              mock.patch("notify.subprocess.Popen") as popen:
             notify.notify_desktop("TermChat", "New message")
             popen.assert_called_once()
+
+    def test_join_app_tui_and_theme(self):
+        async def _run():
+            with tempfile.TemporaryDirectory() as td:
+                old_id = ui_client.IDENTITY_DIR
+                ui_client.IDENTITY_DIR = Path(td)
+                try:
+                    (Path(td) / "theme").write_text("dracula", encoding="utf-8")
+                    app = ui_client.JoinApp(default_addr="127.0.0.1:8765", default_name="", default_pw="")
+                    async with app.run_test(size=(100, 32)) as pilot:
+                        await pilot.pause(0.1)
+                        self.assertEqual(app.theme_name, "dracula")
+                        self.assertIn("Join workspace", str(app.query_one("#join-submit", ui_client.Button).render()))
+                        self.assertIn("Host a workspace", str(app.query_one("#join-host", ui_client.Button).render()))
+                        await pilot.click("#join-submit")
+                        await pilot.pause(0.05)
+                        self.assertTrue(app.query_one("#join-err").has_class("show"))
+                        self.assertIsNone(app.return_value)
+                        app.query_one("#join-name", ui_client.Input).value = "ravi"
+                        app.query_one("#join-pw", ui_client.Input).value = "secret"
+                        await pilot.click("#join-submit")
+                        await pilot.pause(0.1)
+                    self.assertIsInstance(app.return_value, dict)
+                    self.assertEqual(app.return_value["action"], "join")
+                    self.assertEqual(app.return_value["name"], "ravi")
+                    self.assertEqual(app.return_value["password"], "secret")
+                    self.assertEqual(app.return_value["ep"].host, "127.0.0.1")
+
+                    app_host = ui_client.JoinApp()
+                    async with app_host.run_test(size=(100, 32)) as pilot2:
+                        await pilot2.pause(0.1)
+                        await pilot2.click("#join-host")
+                        await pilot2.pause(0.1)
+                    self.assertEqual(app_host.return_value, {"action": "host"})
+                finally:
+                    ui_client.IDENTITY_DIR = old_id
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":
