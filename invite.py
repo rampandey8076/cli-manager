@@ -132,6 +132,32 @@ def parse_address(raw: str, default_no_tls: bool = False) -> Endpoint:
     )
 
 
+def describe_address(raw: str, default_no_tls: bool = False):
+    """Live feedback for the join screen: -> (state, message).
+
+    state is None (nothing typed yet), True (looks valid) or False (not recognised).
+    Never raises; it only reuses parse_address so the preview matches what Join will do.
+    """
+    s = raw.strip()
+    if not s:
+        return None, ""
+    if any(ch.isspace() for ch in s) and not parse_invite(s):
+        return False, "Addresses can't contain spaces."
+    compact = s.replace("-", "").replace(" ", "")
+    if len(compact) == 11 and compact.isalnum() and not parse_invite(s):
+        return False, "Looks like an invite, but the checksum failed."
+    try:
+        ep = parse_address(s, default_no_tls=default_no_tls)
+    except ValueError:
+        return False, "Not recognised. Try an invite, wss:// URL or host:port."
+    where = f"{ep.host}:{ep.port}" if ep.port not in ("443", "80") else ep.host
+    if ep.is_invite:
+        return True, f"Invite code OK -> {where}"
+    if ep.verify_ca:
+        return True, f"Public relay -> {where}"
+    return True, f"Direct connection -> {where}"
+
+
 def lan_ip():
     """This laptop's address on the current network (no packet is sent). Works on a hotspot without internet."""
     for target in ("8.8.8.8", "10.255.255.255", "192.168.255.255"):

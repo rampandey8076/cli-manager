@@ -69,7 +69,7 @@ from crypto import (
     unseal_bytes,
 )
 from db import ClientDB
-from invite import Endpoint, encode_invite, lan_ip, parse_address
+from invite import Endpoint, describe_address, encode_invite, lan_ip, parse_address
 from notify import notify_desktop
 from voice import fmt_duration, play_audio_blocking, start_playback, start_recording, stop_playback, stop_recording, wav_duration
 
@@ -1868,6 +1868,7 @@ class JoinApp(App):
         Binding("enter", "submit", "Continue"),
         Binding("escape", "cancel", "Cancel"),
         Binding("f1", "help", "Help"),
+        Binding("f2", "toggle_pw", "Show password"),
         Binding("ctrl+q", "cancel", "Quit", show=False),
     ]
     CSS = """
@@ -1885,6 +1886,7 @@ class JoinApp(App):
     .join-input { width: 1fr; height: 1; background: $tc-bg; color: $tc-accent;
                   border: none; padding: 0 1; }
     .join-input:focus { background: $tc-accent 18%; color: $tc-text; text-style: bold; }
+    .join-input.bad { background: $tc-red 16%; color: $tc-text; }
     .join-hint { height: 1; color: $tc-faint; margin-bottom: 0; }
     #join-err { display: none; height: auto; margin-top: 1; padding: 0 1;
                 background: $tc-red 16%; color: $tc-red; }
@@ -1893,6 +1895,8 @@ class JoinApp(App):
     #join-submit { min-width: 20; width: auto; height: 1; padding: 0 2; margin-right: 2;
                    background: $tc-accent; color: $tc-bg; border: none; text-style: bold; }
     #join-submit:hover { background: $tc-accent 80%; }
+    #join-submit:focus { background: $tc-accent; color: $tc-bg; text-style: bold underline; }
+    #join-host:focus { background: $tc-accent 18%; color: $tc-accent; text-style: bold underline; }
     #join-host { min-width: 20; width: auto; height: 1; padding: 0 1;
                  background: transparent; color: $tc-text; border: none; }
     #join-host:hover { background: $tc-bg; color: $tc-accent; }
@@ -1939,17 +1943,17 @@ class JoinApp(App):
                                  classes="join-lbl")
                     yield Input(value=self.default_addr, placeholder="7K2M-9QXA-4VB or wss://... or localhost",
                                 id="join-addr", classes="join-input")
-                    yield Static("Accepts an invite, wss:// URL or local address.", classes="join-hint")
+                    yield Static("Accepts an invite, wss:// URL or local address.", classes="join-hint", id="join-addr-hint")
                     yield Static(Text.assemble(("2  ", T["muted"]), ("Display name", f"bold {T['text']}")),
                                  classes="join-lbl")
                     yield Input(value=self.default_name, placeholder="e.g. ravi",
                                 id="join-name", classes="join-input")
-                    yield Static("This is how your teammates will see you.", classes="join-hint")
+                    yield Static("This is how your teammates will see you.", classes="join-hint", id="join-name-hint")
                     yield Static(Text.assemble(("3  ", T["muted"]), ("Team password", f"bold {T['text']}")),
                                  classes="join-lbl")
                     yield Input(value=self.default_pw, password=True, placeholder="Enter team password (or leave blank)",
                                 id="join-pw", classes="join-input")
-                    yield Static("Used to encrypt your group conversations.", classes="join-hint")
+                    yield Static("Used to encrypt your group conversations.", classes="join-hint", id="join-pw-hint")
                     yield Static("", id="join-err")
                     with Horizontal(id="join-actions"):
                         yield Button(Text("[ Join workspace ]", style=f"bold {T['bg']}"), id="join-submit", compact=True, flat=True)
@@ -1977,6 +1981,41 @@ class JoinApp(App):
         err = self.query_one("#join-err", Static)
         err.update(Text(f"✖ {msg}", style=f"bold {T['red']}"))
         err.add_class("show")
+
+    def _set_hint(self, hint_id: str, text: str, color: str):
+        self.query_one(hint_id, Static).update(Text(text, style=color))
+
+    def on_input_changed(self, event: Input.Changed):
+        """Live feedback while typing, so mistakes show up before pressing Join."""
+        inp = event.input
+        inp.remove_class("bad")  # colour only; the error banner stays put so the layout never shifts
+        if inp.id == "join-addr":
+            state, msg = describe_address(inp.value, default_no_tls=self.default_no_tls)
+            if state is None:
+                self._set_hint("#join-addr-hint", "Accepts an invite, wss:// URL or local address.", T["faint"])
+            elif state:
+                self._set_hint("#join-addr-hint", "✔ " + msg, T["green"])
+            else:
+                self._set_hint("#join-addr-hint", "✖ " + msg, T["red"])
+        elif inp.id == "join-name":
+            if " " in inp.value:
+                self._set_hint("#join-name-hint", "✖ Names can't contain spaces, try " + inp.value.strip().replace(" ", "_"), T["red"])
+            else:
+                self._set_hint("#join-name-hint", "This is how your teammates will see you.", T["faint"])
+
+    def action_toggle_pw(self):
+        pw = self.query_one("#join-pw", Input)
+        pw.password = not pw.password
+        self._set_hint("#join-pw-hint",
+                       "Password is visible. F2 hides it." if not pw.password
+                       else "Used to encrypt your group conversations.", T["faint"])
+
+    def _fail(self, msg: str, field_id: str):
+        self._show_error(msg)
+        inp = self.query_one(field_id, Input)
+        inp.add_class("bad")
+        inp.focus()
+        inp.cursor_position = len(inp.value)
 
     def on_input_submitted(self, event: Input.Submitted):
         if event.input.id == "join-addr":
@@ -2017,18 +2056,15 @@ class JoinApp(App):
         name = self.query_one("#join-name", Input).value.strip()
         pw = self.query_one("#join-pw", Input).value
         if not addr:
-            self._show_error("Please enter an invite code or server address.")
-            self.query_one("#join-addr", Input).focus()
+            self._fail("Please enter an invite code or server address.", "#join-addr")
             return
         try:
             ep = parse_address(addr, default_no_tls=self.default_no_tls)
         except ValueError as e:
-            self._show_error(f"Invalid address ({e}). Try a wss:// URL, invite code, or ip:port.")
-            self.query_one("#join-addr", Input).focus()
+            self._fail(f"Invalid address ({e}). Try a wss:// URL, invite code, or ip:port.", "#join-addr")
             return
         if not name or " " in name:
-            self._show_error("Display name is required and cannot contain spaces.")
-            self.query_one("#join-name", Input).focus()
+            self._fail("Display name is required and cannot contain spaces.", "#join-name")
             return
         self.exit({"action": "join", "ep": ep, "name": name, "password": pw})
 
