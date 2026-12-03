@@ -178,7 +178,7 @@ def join():
 
     env_server = os.environ.get("TERMCHAT_SERVER")
     default_addr = env_server or ("" if "--ask-server" in sys.argv else (cfg.get("host") or DEFAULT_SERVER_URL))
-    default_name = cfg.get("name", "")
+    default_name = cfg.get("name") or os.environ.get("USER") or os.environ.get("USERNAME") or ""
     default_pw = os.environ.get("TERMCHAT_PASSWORD", "")
     err_msg = ""
     focus_field = ""
