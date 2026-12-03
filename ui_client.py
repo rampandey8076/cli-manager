@@ -3712,7 +3712,11 @@ class ChatApp(App):
         self._set_rec_ui(True)
         try:
             self.query_one("#rec-text", Static).update(
-                Text("● REC  0:00   (click Send or press Ctrl+R)", style=f"bold {T['red']}")
+                Text.assemble(
+                    ("● REC 0:00  ", f"bold {T['red']}"),
+                    ("▁▂▃▅▇▆▄▂▁▂▃▅▇▆▄▂▁▂", T["red"]),
+                    ("   max 2:00 · Esc cancel · Ctrl+R / Send", T["faint"]),
+                )
             )
         except NoMatches:
             pass
