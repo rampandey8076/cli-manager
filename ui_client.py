@@ -80,7 +80,8 @@ MAX_TEXT_BYTES = 12000                              # per message (keeps encrypt
 MAX_WS = 6 * 1024 * 1024
 NO_TLS = os.environ.get("TERMCHAT_NO_TLS") == "1"
 COMMANDS = ["/send ", "/code ", "/paste", "/git ", "/run ", "/watch ", "/ai ", "/secret ", "/bug ", "/pr ", "/standup ", "/note ",
-            "/clip", "/export", "/room ", "/pin", "/react ", "/search ", "/find ", "/theme ", "/invite", "/receipts ", "/who", "/fp",
+            "/clip", "/export", "/room ", "/pin", "/lock-room", "/unlock-room", "/approve ", "/kick ", "/ban ", "/admin ",
+            "/react ", "/search ", "/find ", "/theme ", "/invite", "/receipts ", "/who", "/fp",
             "/clear", "/help", "/quit"]
 COMMAND_DOCS = [
     ("/search", "search message history (Ctrl+K)"),
@@ -2138,6 +2139,7 @@ class ChatApp(App):
         self.pinned_mids: list[int] = []
         self.revealed_secrets: set[int] = set()
         self._secret_timers: set[int] = set()
+        self.admin_key = os.environ.get("TERMCHAT_ADMIN_KEY", "")
         self.input_history: list[str] = []
         self._hist_idx: int | None = None
         self._hist_draft: str = ""
@@ -4266,6 +4268,26 @@ class ChatApp(App):
                 await self.send_json({"type": "pin", "mid": self.group_log[-1][0]})
             else:
                 self.add_error("No group message to pin yet")
+        elif cmd == "/admin":
+            if not arg:
+                self.add_error("Usage: /admin <TERMCHAT_ADMIN_KEY>")
+            else:
+                self.admin_key = arg.strip()
+                self.add_system("Host admin key set for this session.")
+        elif cmd in ("/lock-room", "/unlock-room"):
+            if not self.admin_key:
+                self.add_error("Set host key first: /admin <key>  (or TERMCHAT_ADMIN_KEY)")
+            elif self.joined:
+                await self.send_json({"type": "admin_lock", "locked": cmd == "/lock-room", "admin_key": self.admin_key})
+        elif cmd in ("/approve", "/kick", "/ban"):
+            target_u = arg.lstrip("@").strip().lower()
+            if not target_u:
+                self.add_error(f"Usage: {cmd} @name")
+            elif not self.admin_key:
+                self.add_error("Set host key first: /admin <key>  (or TERMCHAT_ADMIN_KEY)")
+            elif self.joined:
+                kind_map = {"/approve": "admin_approve", "/kick": "admin_kick", "/ban": "admin_ban"}
+                await self.send_json({"type": kind_map[cmd], "name": target_u, "admin_key": self.admin_key})
         elif cmd == "/run":
             if not arg:
                 self.add_error("Usage: /run <command>   (e.g. /run python -V)")

@@ -621,6 +621,74 @@ class VoiceAndIconTests(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_one_key_one_name_and_host_lock_approve_ban(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+        from websockets.asyncio.client import connect
+
+        async def _run():
+            with tempfile.TemporaryDirectory() as tmp:
+                tp = Path(tmp)
+                os.environ["TERMCHAT_NO_TLS"] = "1"
+                os.environ["TERMCHAT_DATA"] = str(tp / "data.json")
+                os.environ["TERMCHAT_ADMIN_KEY"] = "host-secret"
+                try:
+                    import server
+                    importlib.reload(server)
+                    port = _free_port()
+                    ready = asyncio.Event()
+                    srv = asyncio.create_task(server.main(port=port, host="127.0.0.1", on_ready=ready.set))
+                    await ready.wait()
+                    try:
+                        p1 = X25519PrivateKey.generate()
+                        pub1 = ui_client.b64e(p1.public_key().public_bytes(
+                            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+                        ))
+                        async with connect(f"ws://127.0.0.1:{port}") as ws1:
+                            await ws1.send(json.dumps({"name": "ram", "pub": pub1}))
+                            for _ in range(5):
+                                pkt = json.loads(await asyncio.wait_for(ws1.recv(), timeout=2))
+                                if pkt.get("type") == "users":
+                                    break
+                            # Same key trying to register a second username must fail
+                            async with connect(f"ws://127.0.0.1:{port}") as ws_dup:
+                                await ws_dup.send(json.dumps({"name": "ram_clone", "pub": pub1}))
+                                err = json.loads(await asyncio.wait_for(ws_dup.recv(), timeout=2))
+                                self.assertEqual(err["type"], "error")
+                                self.assertIn("Switching usernames is disabled", err["text"])
+
+                            # Lock room as host
+                            await ws1.send(json.dumps({"type": "admin_lock", "locked": True, "admin_key": "host-secret"}))
+                            await asyncio.sleep(0.1)
+
+                            p2 = X25519PrivateKey.generate()
+                            pub2 = ui_client.b64e(p2.public_key().public_bytes(
+                                serialization.Encoding.Raw, serialization.PublicFormat.Raw
+                            ))
+                            async with connect(f"ws://127.0.0.1:{port}") as ws_stranger:
+                                await ws_stranger.send(json.dumps({"name": "stranger", "pub": pub2}))
+                                err2 = json.loads(await asyncio.wait_for(ws_stranger.recv(), timeout=2))
+                                self.assertEqual(err2["type"], "error")
+                                self.assertIn("locked", err2["text"].lower())
+
+                            # Host approves stranger -> can join
+                            await ws1.send(json.dumps({"type": "admin_approve", "name": "stranger", "admin_key": "host-secret"}))
+                            await asyncio.sleep(0.1)
+                            async with connect(f"ws://127.0.0.1:{port}") as ws_ok:
+                                await ws_ok.send(json.dumps({"name": "stranger", "pub": pub2}))
+                                pkt = json.loads(await asyncio.wait_for(ws_ok.recv(), timeout=2))
+                                self.assertEqual(pkt["type"], "users")
+                                self.assertIn("stranger", pkt["keys"])
+                    finally:
+                        srv.cancel()
+                        await asyncio.gather(srv, return_exceptions=True)
+                finally:
+                    os.environ.pop("TERMCHAT_NO_TLS", None)
+                    os.environ.pop("TERMCHAT_ADMIN_KEY", None)
+                    os.environ.pop("TERMCHAT_DATA", None)
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

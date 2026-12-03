@@ -63,7 +63,9 @@ def _default_salt() -> str:
 
 REACTIONS = {}    # str(mid) -> {emoji: [names]}   (only for messages still in HISTORY)
 PINS = set()      # pinned message IDs
-STATE = {"next": 1, "pw_tag": "", "salt": _default_salt()}
+BANNED = set()
+APPROVED = {u.strip().lower() for u in os.environ.get("TERMCHAT_ALLOWED_USERS", "").split(",") if u.strip()}
+STATE = {"next": 1, "pw_tag": "", "salt": _default_salt(), "locked": os.environ.get("TERMCHAT_INVITE_ONLY") == "1"}
 PUBLIC_URL = {"url": None}
 ADMIN_KEY = os.environ.get("TERMCHAT_ADMIN_KEY", "")
 ACCESS_TOKEN = os.environ.get("TERMCHAT_ACCESS_TOKEN", "")
@@ -111,13 +113,20 @@ def load():
         STATE["pw_tag"] = str(d.get("pw_tag", ""))
         if d.get("salt"):
             STATE["salt"] = str(d["salt"])
+        if d.get("locked"):
+            STATE["locked"] = True
+        BANNED.update(str(u).lower() for u in d.get("banned", []))
+        APPROVED.update(str(u).lower() for u in d.get("approved", []))
     except Exception as e:
         print(f"Could not read database ({e}); starting fresh.")
 
 
 def save_now():
     try:
-        get_db().save_all(KEYS, HISTORY, INBOX, REACTIONS, STATE["next"], STATE["pw_tag"], STATE["salt"])
+        get_db().save_all(
+            KEYS, HISTORY, INBOX, REACTIONS, STATE["next"], STATE["pw_tag"], STATE["salt"],
+            locked=bool(STATE.get("locked")), banned=sorted(BANNED), approved=sorted(APPROVED),
+        )
     except OSError as e:
         print(f"Warning: could not save data ({e}).")
 
@@ -253,10 +262,21 @@ async def handler(ws):
             return
         if not STATE["pw_tag"] and pw_tag:
             STATE["pw_tag"] = pw_tag
+        if name in BANNED:
+            await ws.send(pack(type="error", text=f"'{name}' is banned from this workspace."))
+            return
         if name in KEYS and KEYS[name] != pub:
             await ws.send(pack(type="error", text=f"'{name}' belongs to a different key (another laptop or "
                                "a lost key file). Pick another name, or ask the server owner to delete "
                                "termchat_data.json."))
+            return
+        other_names = [u for u, k in KEYS.items() if k == pub and u != name]
+        if other_names:
+            await ws.send(pack(type="error", text=f"This device key is already registered as '{other_names[0]}'. "
+                               "Switching usernames is disabled."))
+            return
+        if STATE.get("locked") and name not in KEYS and name not in APPROVED:
+            await ws.send(pack(type="error", text=f"Room registration is locked. Ask the host to run /approve {name}."))
             return
         old_ws = find_user(name)
         notify_only = bool(data.get("notify_only"))
@@ -490,6 +510,49 @@ async def handler(ws):
                         PINS.add(mid)
                         pinned = True
                     broadcast(CLIENTS.keys(), pack(type="pin", mid=mid, by=name, pinned=pinned))
+
+            elif kind in ("admin_lock", "admin_approve", "admin_kick", "admin_ban"):
+                if not ADMIN_KEY or not hmac.compare_digest(str(data.get("admin_key", "")), ADMIN_KEY):
+                    await ws.send(pack(type="error", text="Invalid or missing host admin key (TERMCHAT_ADMIN_KEY)."))
+                    continue
+                target_u = str(data.get("name", "")).strip().lower()[:20]
+                if kind == "admin_lock":
+                    STATE["locked"] = bool(data.get("locked", True))
+                    save()
+                    state_lbl = "LOCKED (invite-only)" if STATE["locked"] else "UNLOCKED"
+                    broadcast(CLIENTS.keys(), pack(type="system", text=f"Host set registration: {state_lbl}"))
+                elif kind == "admin_approve" and target_u:
+                    BANNED.discard(target_u)
+                    APPROVED.add(target_u)
+                    save()
+                    await ws.send(pack(type="system", text=f"Approved '{target_u}' to join."))
+                elif kind == "admin_kick" and target_u:
+                    tws = find_user(target_u)
+                    if tws:
+                        await tws.send(pack(type="error", text="You were kicked by the host."))
+                        CLIENTS.pop(tws, None)
+                        try:
+                            await tws.close(code=1000, reason="kicked")
+                        except Exception:
+                            pass
+                        broadcast(CLIENTS.keys(), pack(type="system", text=f"{target_u} was kicked by host"))
+                        broadcast(CLIENTS.keys(), users_msg())
+                elif kind == "admin_ban" and target_u:
+                    BANNED.add(target_u)
+                    APPROVED.discard(target_u)
+                    KEYS.pop(target_u, None)
+                    INBOX.pop(target_u, None)
+                    tws = find_user(target_u)
+                    if tws:
+                        await tws.send(pack(type="error", text="You were banned by the host."))
+                        CLIENTS.pop(tws, None)
+                        try:
+                            await tws.close(code=1000, reason="banned")
+                        except Exception:
+                            pass
+                    save()
+                    broadcast(CLIENTS.keys(), pack(type="system", text=f"{target_u} was banned by host"))
+                    broadcast(CLIENTS.keys(), users_msg())
 
             elif kind == "remove_offline":                 # host-only: remove offline user(s) from saved roster
                 if not ADMIN_KEY or not hmac.compare_digest(str(data.get("admin_key", "")), ADMIN_KEY):
