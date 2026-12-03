@@ -3241,7 +3241,7 @@ class ChatApp(App):
                     self.render_splash()
                 self.ws = ws
                 await ws.send(json.dumps({"type": "hello"}))
-                ch_raw = await asyncio.wait_for(ws.recv(), timeout=4.0)
+                ch_raw = await asyncio.wait_for(ws.recv(), timeout=12.0)
                 ch = json.loads(ch_raw)
                 proof = ""
                 if ch.get("type") == "challenge":

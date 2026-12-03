@@ -309,7 +309,10 @@ def join():
         app.run()
         if app.return_code == BAD_PASSWORD_EXIT:
             if attempt < 3:
-                err_msg = f"Wrong password (attempt {attempt}/3). Please try again."
+                err_msg = (
+                    f"Wrong password (attempt {attempt}/3). Try again — or if using a shared relay, "
+                    "another user/restart may have set its password (host your own with 'Host a workspace')."
+                )
                 focus_field = "pw"
                 continue
             print("Wrong password (3/3 attempts). Exiting.")
