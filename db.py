@@ -243,7 +243,7 @@ class ClientDB:
             self.conn.execute("DELETE FROM items")
             self.conn.executemany(
                 "INSERT INTO items(raw) VALUES (?)",
-                [(json.dumps(s),) for s in items[-1000:]],
+                [(json.dumps(s),) for s in items[-200:]],
             )
             if search_rows is not None:
                 self.conn.executemany(

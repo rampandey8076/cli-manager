@@ -1752,15 +1752,15 @@ Screen { background: $tc-bg; layers: base overlay; }
         scrollbar-background: $tc-bg; scrollbar-color: $tc-edge;
         scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
 .row { height: auto; width: 1fr; margin-bottom: 0; }
-.row.right { align-horizontal: left; }
+.row.right { align-horizontal: right; }
 .row.center { align-horizontal: center; }
 
-.b { width: 1fr; max-width: 100%; height: auto; padding: 0 1; margin-bottom: 1; color: $tc-text; }
-.b.has-code { width: 1fr; }
-.b.theirs { background: transparent; border: none; }
-.b.mine { background: transparent; border: none; }
-.b.private.theirs { background: $tc-violet 10%; border-left: thick $tc-violet; padding: 0 2; }
-.b.private.mine { background: $tc-violet 14%; border-left: thick $tc-violet; padding: 0 2; }
+.b { width: auto; max-width: 82%; height: auto; padding: 0 1; margin-bottom: 1; color: $tc-text; }
+.b.has-code { width: 82%; }
+.b.theirs { background: $tc-panel; border: round $tc-edge; }
+.b.mine { background: $tc-green 16%; border: round $tc-green; }
+.b.private.theirs { background: $tc-violet 12%; border: round $tc-violet; }
+.b.private.mine { background: $tc-green 16%; border: round $tc-violet; }
 .b.mention { background: $tc-amber 10%; border-left: thick $tc-amber; padding: 0 2; }
 .b.locked { width: auto; min-width: 32; background: $tc-red 12%; border: round $tc-red; padding: 0 2; }
 .b.file { width: auto; max-width: 78%; background: $tc-panel; border: round $tc-edge; padding: 0 2; }
@@ -1775,7 +1775,7 @@ Screen { background: $tc-bg; layers: base overlay; }
 .msg-head { width: auto; height: 1; margin-bottom: 0; align-vertical: middle; }
 .msg-meta { width: auto; height: 1; margin-right: 1; }
 .msg-body { width: auto; height: auto; }
-.act-btn { min-width: 3; width: auto; height: 1; padding: 0 1; margin-left: 0;
+.act-btn { min-width: 3; width: auto; height: 1; padding: 0; margin-left: 0;
            background: transparent; color: $tc-faint; border: none; }
 .act-btn:hover { background: $tc-accent 25%; color: $tc-accent; text-style: bold; }
 .act-btn:focus { background: transparent; color: $tc-accent; }
@@ -2349,7 +2349,7 @@ class ChatApp(App):
         self.render_chrome()
         self.items.append({"k": "welcome"})
         self.render_item(self.items[0])
-        for s in saved_items:
+        for s in saved_items[-60:]:
             k = s.get("k")
             if k == "private" and isinstance(s.get("d"), dict) and "frm" not in s["d"]:
                 if s["d"].get("type") == "chat" and "name" in s["d"]:
@@ -2821,9 +2821,10 @@ class ChatApp(App):
         self.items.append(spec)
         del self.items[:-400]
         self.render_item(spec)
-        for old in list(self.w_chat.children)[:-400]:
+        for old in list(self.w_chat.children)[:-250]:
             old.remove()
-        self.refresh_top()
+        if not self._syncing_history:
+            self.refresh_top()
         is_mine = False
         k = spec.get("k")
         if k == "chat":
@@ -3377,7 +3378,8 @@ class ChatApp(App):
                     self.bell()
                     self.notify(f"{d['name']} mentioned you", title="Mention", timeout=4)
             self.push({"k": "chat", "d": d})
-            self._save_local_state()
+            if not self._syncing_history:
+                self._save_local_state()
         elif t == "private":
             mid = d.get("mid")
             if mid is not None:
@@ -3415,6 +3417,8 @@ class ChatApp(App):
                 self._history_enc_ok = 0
             elif text == "--- end of history ---":
                 self._syncing_history = False
+                self.refresh_top()
+                self._save_local_state()
                 if self._history_enc_total > 0 and self._history_enc_ok == 0:
                     self.add_error("Could not decrypt history messages (check team password or clear old history with Ctrl+L).")
             if self.was_joined and (text in ("--- recent group messages ---", "--- end of history ---")

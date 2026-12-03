@@ -236,6 +236,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                             self.assertTrue(app.bubbles[my_box.msg_mid][1]["d"].get("edited"))
                             self.assertEqual(ui_client.unseal(app.gkey, app.bubbles[my_box.msg_mid][1]["d"]["ct"]), "fixed message")
 
+                            await pilot.pause(0.1)
                             await pilot.click(my_btns["delete"])
                             await pilot.pause(0.1)
                             self.assertIsInstance(app.screen, ui_client.ConfirmDeleteScreen)

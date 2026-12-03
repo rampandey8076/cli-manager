@@ -52,12 +52,21 @@ def _auto_update():
     if os.environ.get("TERMCHAT_NO_AUTO_UPDATE") == "1" or os.environ.get("_TERMCHAT_UPDATED") == "1":
         return
     repo = Path(__file__).resolve().parent
+    stamp = Path.home() / ".termchat" / "last_pull"
+    try:
+        import time
+        if stamp.exists() and time.time() - stamp.stat().st_mtime < 300:
+            return
+    except OSError:
+        pass
     git_bin = shutil.which("git")
     if not git_bin or not (repo / ".git").is_dir():
         return
     try:
-        before = subprocess.check_output([git_bin, "-C", str(repo), "rev-parse", "HEAD"], timeout=2, stderr=subprocess.DEVNULL).strip()
-        subprocess.run([git_bin, "-C", str(repo), "pull", "--ff-only", "--quiet"], timeout=1.2, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text("1", encoding="utf-8")
+        before = subprocess.check_output([git_bin, "-C", str(repo), "rev-parse", "HEAD"], timeout=1.0, stderr=subprocess.DEVNULL).strip()
+        subprocess.run([git_bin, "-C", str(repo), "pull", "--ff-only", "--quiet"], timeout=1.0, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         after = subprocess.check_output([git_bin, "-C", str(repo), "rev-parse", "HEAD"], timeout=2, stderr=subprocess.DEVNULL).strip()
         if after and after != before:
             print("Updated TermChat to latest version.")
@@ -288,15 +297,6 @@ def join():
         default_pw = ""
         save({"host": ep.save_value, "name": name})
 
-        ok, gkey = _check_server_password(ep, password)
-        if ok is False:
-            if attempt < 3:
-                err_msg = f"Wrong password (attempt {attempt}/3). Please try again."
-                focus_field = "pw"
-                continue
-            print("Wrong password (3/3 attempts). Exiting.")
-            raise SystemExit(1)
-
         app = ChatApp(
             ep.host,
             ep.port,
@@ -305,7 +305,6 @@ def join():
             scheme=ep.scheme,
             verify_ca=ep.verify_ca,
             path=ep.path,
-            gkey=gkey,
         )
         app.run()
         if app.return_code == BAD_PASSWORD_EXIT:
