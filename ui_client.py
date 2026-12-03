@@ -489,9 +489,14 @@ class RoomButton(Button):
         super().__init__(lbl, id=f"room-{room}", compact=True, flat=True, classes=cls)
         self.room = room
 
-    def set_active(self, active: bool):
+    def set_active(self, active: bool, unread: int = 0):
         self.set_class(active, "active")
-        self.label = f"> # {self.room}" if active else f"  # {self.room}"
+        if active:
+            self.label = f"> # {self.room}"
+        elif unread > 0:
+            self.label = Text.assemble((f"  # {self.room:<16}", T["muted"]), (f"{unread}", f"bold {T['amber']}"))
+        else:
+            self.label = f"  # {self.room}"
 
 
 class OfflineActionButton(Button):
@@ -1981,6 +1986,26 @@ class JoinApp(App):
         elif event.input.id == "join-pw":
             self.action_submit()
 
+    def on_key(self, event):
+        if event.key in ("up", "down"):
+            order = [
+                self.query_one("#join-addr", Input),
+                self.query_one("#join-name", Input),
+                self.query_one("#join-pw", Input),
+                self.query_one("#join-submit", Button),
+                self.query_one("#join-host", Button),
+            ]
+            if self.focused in order:
+                idx = order.index(self.focused)
+                nxt = (idx - 1) % len(order) if event.key == "up" else (idx + 1) % len(order)
+                order[nxt].focus()
+                event.stop()
+                event.prevent_default()
+        elif event.key == "ctrl+u" and isinstance(self.focused, Input):
+            self.focused.value = ""
+            event.stop()
+            event.prevent_default()
+
     def on_button_pressed(self, event: Button.Pressed):
         if event.button.id == "join-submit":
             self.action_submit()
@@ -2108,6 +2133,8 @@ class ChatApp(App):
         self._gkey_updated = False
         self.current_room = "general"
         self.rooms = ["general", "bugs", "deploy", "random"]
+        self.room_unread: dict[str, int] = {}
+        self.dm_unread: dict[str, int] = {}
         self.pinned_mids: list[int] = []
         self.revealed_secrets: set[int] = set()
         self._secret_timers: set[int] = set()
@@ -2387,7 +2414,7 @@ class ChatApp(App):
         try:
             self.query_one("#channels-head", Static).update(t)
             for b in self.query(RoomButton):
-                b.set_active(b.room == self.current_room)
+                b.set_active(b.room == self.current_room, self.room_unread.get(b.room, 0))
         except NoMatches:
             pass
 
@@ -2428,6 +2455,7 @@ class ChatApp(App):
             except Exception:
                 pass
         self.current_room = r
+        self.room_unread.pop(r, None)
         self.render_channels()
         self.render_chan_bar()
         self.refresh_top()
@@ -2572,6 +2600,9 @@ class ChatApp(App):
     def on_app_focus(self, event=None):
         self.blurred = False
         self.unread, self.divider_shown = 0, False
+        if self.dm_unread:
+            self.dm_unread.clear()
+            self.render_people()
         self.refresh_top()
         for mid, frm in self.pending_seen:
             self.send_seen(mid, frm)
@@ -2621,6 +2652,9 @@ class ChatApp(App):
             else:
                 t.append(u, style=Style(color=color_for(u), bold=True, underline=False,
                                         meta={"@click": f"app.dm_user({u!r})"}))
+                cnt = self.dm_unread.get(u, 0)
+                if cnt:
+                    t.append(f"  {cnt}", style=f"bold {T['amber']}")
             t.append("\n")
         if len(on) > 1:
             t.append("click a name to DM\n", style=f"italic {T['faint']}")
@@ -3326,13 +3360,17 @@ class ChatApp(App):
                 if tag != "(locked)":
                     self._history_enc_ok += 1
             live = time.time() - (d.get("ts") or 0) < 30
+            rm = d.get("room") or "general"
             if not mine:
                 self.note_unread()
                 if live and self.blurred:
                     notify_desktop(
-                        f"#{d.get('room') or 'general'} · {d['name']}",
+                        f"#{rm} · {d['name']}",
                         make_snippet(text) if tag != "(locked)" else "New encrypted message",
                     )
+                if rm != self.current_room and not self._syncing_history:
+                    self.room_unread[rm] = self.room_unread.get(rm, 0) + 1
+                    self.render_channels()
                 if live and tag != "(locked)" and re.search(rf"(?<!\w)@{re.escape(self.username)}\b", text, re.I):
                     self.bell()
                     self.notify(f"{d['name']} mentioned you", title="Mention", timeout=4)
@@ -3352,6 +3390,9 @@ class ChatApp(App):
                             title="Queued", timeout=4)
             if not mine:
                 self.note_unread()
+                if self.blurred:
+                    self.dm_unread[d["frm"]] = self.dm_unread.get(d["frm"], 0) + 1
+                    self.render_people()
                 if time.time() - (d.get("ts") or 0) < 30:
                     self.bell()
                     if self.blurred:
@@ -4406,6 +4447,8 @@ class ChatApp(App):
     def action_dm_user(self, name: str):
         if name == self.username:
             return
+        if self.dm_unread.pop(name, None):
+            self.render_people()
         self.w_input.value = f"@{name} "
         self.w_input.cursor_position = len(self.w_input.value)
         self.w_input.focus()
