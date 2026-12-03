@@ -32,8 +32,10 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+from rich import box as rich_box
 from rich.cells import cell_len
 from rich.console import Group
+from rich.panel import Panel
 from rich.style import Style
 from rich.syntax import Syntax
 from rich.text import Text
@@ -332,8 +334,19 @@ def body_parts(text, me=None):
             dt.rstrip()
             parts.append(dt)
         else:
-            parts.append(Syntax(code_body, lang, theme=T["syntax"],
-                                line_numbers=True, word_wrap=True, background_color=T["code"]))
+            syn = Syntax(code_body, lang, theme=T["syntax"],
+                         line_numbers=True, word_wrap=True, background_color=T["code"])
+            parts.append(Panel(
+                syn,
+                box=rich_box.ROUNDED,
+                border_style=T["edge"],
+                style=f"on {T['code']}",
+                title=f"[{T['muted']}]{lang}[/]",
+                title_align="left",
+                subtitle=f"[{T['accent']}]c Copy[/]",
+                subtitle_align="right",
+                padding=(0, 1),
+            ))
         pos = m.end()
     tail = text[pos:].strip("\n")
     if tail or not parts:
@@ -513,18 +526,19 @@ class ReactScreen(ModalScreen):
     ]
     CSS = """
     ReactScreen { align: center middle; background: black 65%; }
-    #react-card { width: 58; max-width: 94%; height: auto; background: $tc-panel;
+    #react-card { width: 64; max-width: 96%; height: auto; background: $tc-panel;
                   border: round $tc-accent; padding: 1 2; }
     #react-head { height: auto; margin-bottom: 1; }
-    .react-row { height: auto; align-horizontal: center; margin-bottom: 1; }
-    .emoji-btn { min-width: 5; width: auto; height: 2; padding: 0 2; margin: 0 1;
+    .react-row { height: auto; align-horizontal: left; margin-bottom: 1; }
+    .emoji-btn { min-width: 5; width: auto; height: 2; padding: 0 1; margin-right: 1;
                  background: $tc-bg; color: $tc-text; border: none; content-align: center middle; }
     .emoji-btn:hover { background: $tc-accent 28%; color: $tc-accent; text-style: bold; }
     .emoji-btn.active { background: $tc-accent 30%; border: round $tc-accent; text-style: bold; }
+    #react-more { min-width: 9; background: $tc-bg; color: $tc-muted; }
     #react-undo { min-width: 16; width: auto; height: 1; padding: 0 2; margin-bottom: 1;
                   background: $tc-red 16%; color: $tc-red; border: none; }
     #react-undo:hover { background: $tc-red 30%; text-style: bold; }
-    #react-hint { height: 1; text-align: center; }
+    #react-hint { height: auto; border-top: solid $tc-edge; padding-top: 1; }
     """
 
     def __init__(self, author: str, snippet: str, active: set[str] | None = None):
@@ -542,21 +556,27 @@ class ReactScreen(ModalScreen):
             if self.snippet:
                 head.append(f"\n“{self.snippet}”", style=T["muted"])
             yield Static(head, id="react-head")
-            for row_start in (0, 5):
+            with Horizontal(classes="react-row"):
+                for idx in range(min(6, len(self.choices))):
+                    em = self.choices[idx]
+                    label, _ = REACTION_META.get(em, ("", T["text"]))
+                    cls = "emoji-btn active" if em in self.active else "emoji-btn"
+                    yield Button(em, id=f"em-{idx}", compact=True, classes=cls,
+                                 tooltip=f"{label} (press {idx + 1})")
+                yield Button("+ more", id="react-more", compact=True, classes="emoji-btn",
+                             tooltip="Pick any emoji")
+            if len(self.choices) > 6:
                 with Horizontal(classes="react-row"):
-                    for idx in range(row_start, min(row_start + 5, len(self.choices))):
+                    for idx in range(6, len(self.choices)):
                         em = self.choices[idx]
                         label, _ = REACTION_META.get(em, ("", T["text"]))
                         cls = "emoji-btn active" if em in self.active else "emoji-btn"
                         yield Button(em, id=f"em-{idx}", compact=True, classes=cls,
                                      tooltip=f"{label} (press {0 if idx == 9 else idx + 1})")
-                    if row_start == 5:
-                        yield Button("➕", id="react-more", compact=True, classes="emoji-btn",
-                                     tooltip="Pick any emoji from WhatsApp picker")
             if self.active:
                 with Horizontal(classes="react-row"):
                     yield Button("✕ Undo", id="react-undo", compact=True)
-            yield Static(Text("Click an emoji or ➕ for more   ·   1-9 / 0   ·   Esc", style=T["faint"]), id="react-hint")
+            yield Static(Text("+ react · 1-6 quick pick · r reply · p pin · click your chip again to remove", style=T["faint"]), id="react-hint")
 
     def on_button_pressed(self, event: Button.Pressed):
         bid = event.button.id or ""
@@ -703,7 +723,7 @@ EMOJI_CATEGORIES: list[tuple[str, str, list[tuple[str, str]]]] = [
     ]),
 ]
 SEND_EMOJIS = [item for _, _, items in EMOJI_CATEGORIES for item in items]
-RECENT_EMOJIS: list[str] = ["😂", "🥹", "👍", "❤️", "🔥", "🚀", "🙏", "🎉"]
+RECENT_EMOJIS: list[str] = ["😀", "😂", "🥹", "👍", "❤️", "🔥", "🚀", "🙏", "🎉"]
 
 
 class EmojiTileButton(Button):
@@ -763,10 +783,15 @@ class VoiceSeekBar(Static):
         pos = self.play_btn.current_pos()
         frac = max(0.0, min(1.0, pos / total)) if total > 0 else 0.0
         idx = min(self.BAR_WIDTH - 1, max(0, int(round(frac * (self.BAR_WIDTH - 1)))))
+        wave = "▁▃▅▇█▆▄▂▅▇█▆▃▁▃▅▇▆▄▂▅▇█▆▄▂▃▅"
         t = Text()
-        t.append("━" * idx, style=f"bold {T['green']}")
-        t.append("●", style=f"bold {T['accent']}")
-        t.append("─" * (self.BAR_WIDTH - 1 - idx), style=T["faint"])
+        for i, ch in enumerate(wave[:self.BAR_WIDTH]):
+            if i < idx:
+                t.append(ch, style=f"bold {T['accent']}")
+            elif i == idx:
+                t.append(ch, style=f"bold {T['green']}")
+            else:
+                t.append(ch, style=T["faint"])
         return t
 
     def refresh_bar(self):
@@ -826,47 +851,52 @@ class VoiceSkipButton(Button):
 
 
 class EmojiSendScreen(ModalScreen):
-    """WhatsApp-style emoji picker with category tabs, live search, and recent emojis."""
+    """Emoji picker matching the 3 · ☺ Emoji mockup (search above tabs, 9-col grid, keyboard nav)."""
 
     BINDINGS = [Binding("escape", "cancel", "Close")]
     CSS = """
     EmojiSendScreen { align: center middle; background: black 65%; }
-    #em-box { width: 70; max-width: 96%; height: 26; max-height: 90%; background: $tc-panel;
+    #em-box { width: 64; max-width: 96%; height: 24; max-height: 90%; background: $tc-panel;
               border: round $tc-accent; padding: 1 2; }
-    #em-tabs { height: 1; margin-bottom: 1; }
-    .em-tab { min-width: 10; width: 1fr; height: 1; padding: 0 1; margin-right: 1;
-              background: $tc-bg; color: $tc-muted; border: none; content-align: center middle; }
-    .em-tab:hover { background: $tc-accent 20%; color: $tc-accent; }
-    .em-tab.active { background: $tc-accent 25%; color: $tc-accent; text-style: bold; }
     #em-search { background: $tc-bg; border: round $tc-edge; color: $tc-text; margin-bottom: 1; }
     #em-search:focus { border: round $tc-accent; }
-    #em-grid { height: 1fr; background: $tc-bg; border: round $tc-edge; padding: 0 1;
-               overflow-x: hidden;
+    #em-tabs { height: 1; margin-bottom: 1; }
+    .em-tab { min-width: 8; width: auto; height: 1; padding: 0 1; margin-right: 1;
+              background: transparent; color: $tc-muted; border: none; content-align: center middle; }
+    .em-tab:hover { background: $tc-accent 18%; color: $tc-accent; }
+    .em-tab.active { background: $tc-accent 25%; color: $tc-accent; text-style: bold; }
+    #em-grid { height: 1fr; background: $tc-bg; padding: 0 1; overflow-x: hidden;
                scrollbar-background: $tc-bg; scrollbar-color: $tc-edge;
                scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
     .em-sec { height: 1; color: $tc-muted; margin-top: 1; }
     .em-row { width: 1fr; height: auto; align-horizontal: left; margin-bottom: 0; overflow-x: hidden; }
     .em-tile { min-width: 5; width: 5; height: 2; padding: 0; margin: 0 1 0 0;
                background: transparent; color: $tc-text; border: none; content-align: center middle; }
-    .em-tile:hover { background: $tc-accent 28%; text-style: bold; }
-    #em-foot { height: 1; margin-top: 1; align-horizontal: right; }
-    #em-cancel { min-width: 10; width: auto; height: 1; padding: 0 2; border: none;
-                 background: $tc-bg; color: $tc-muted; }
+    .em-tile:hover, .em-tile.sel { background: $tc-accent 26%; border: round $tc-accent; text-style: bold; }
+    #em-hint { height: auto; margin-top: 1; border-top: solid $tc-edge; padding-top: 1; color: $tc-faint; }
+    #em-foot { height: 1; margin-top: 0; align-horizontal: right; }
+    #em-cancel { min-width: 8; width: auto; height: 1; padding: 0 1; border: none;
+                 background: transparent; color: $tc-muted; }
     #em-cancel:hover { color: $tc-text; background: $tc-edge; }
     """
 
     def __init__(self):
         super().__init__()
-        self.cat = "all"
+        self.cat = "recent"
+        self.tab_order = ["recent", "smileys", "gestures", "dev", "symbols"]
+        self.tiles: list[EmojiTileButton] = []
+        self.sel_idx = 0
 
     def compose(self) -> ComposeResult:
         with Vertical(id="em-box"):
+            yield Input(placeholder="/ Search emoji...", id="em-search")
             with Horizontal(id="em-tabs"):
-                for cid, lbl in [("all", "🌐 All"), ("smileys", "😀 Smileys"), ("gestures", "👍 Gestures"), ("dev", "💻 Dev")]:
+                for cid, lbl in [("recent", "Recent"), ("smileys", "Faces"), ("gestures", "Hands"),
+                                 ("dev", "Objects"), ("symbols", "Symbols")]:
                     cls = "em-tab active" if cid == self.cat else "em-tab"
                     yield Button(lbl, id=f"emtab-{cid}", compact=True, classes=cls)
-            yield Input(placeholder="🔍 Search emoji (e.g. fire, heart, laugh, bug)...", id="em-search")
             yield VerticalScroll(id="em-grid")
+            yield Static(":grinning: selected · ←↑↓→ move · Enter insert · Tab category · Esc close", id="em-hint")
             with Horizontal(id="em-foot"):
                 yield Button("Close", id="em-cancel", compact=True)
 
@@ -878,29 +908,91 @@ class EmojiSendScreen(ModalScreen):
         q = query.strip().lower()
         grid = self.query_one("#em-grid", VerticalScroll)
         await grid.remove_children()
-        tile_counter = 0
+        self.tiles = []
+        self.sel_idx = 0
 
         async def _mount_section(title: str, items: list[tuple[str, str]]):
-            nonlocal tile_counter
             if not items:
                 return
-            await grid.mount(Static(Text(title, style=f"bold {T['muted']}"), classes="em-sec"))
-            for r in range(0, len(items), 8):
-                chunk = items[r:r + 8]
+            if title:
+                await grid.mount(Static(Text(title, style=f"bold {T['muted']}"), classes="em-sec"))
+            for r in range(0, len(items), 9):
+                chunk = items[r:r + 9]
                 btns = []
                 for em, desc in chunk:
-                    bid = "em-0-0" if tile_counter == 0 else f"em-t-{tile_counter}"
-                    tile_counter += 1
-                    btns.append(EmojiTileButton(em, id=bid, classes="em-tile", tooltip=desc.split()[0].title()))
+                    idx = len(self.tiles)
+                    bid = "em-0-0" if idx == 0 else f"em-t-{idx}"
+                    cls = "em-tile sel" if idx == 0 else "em-tile"
+                    btn = EmojiTileButton(em, id=bid, classes=cls, tooltip=desc.split()[0].title())
+                    btn.em_desc = desc.split()[0]
+                    self.tiles.append(btn)
+                    btns.append(btn)
                 await grid.mount(Horizontal(*btns, classes="em-row"))
 
-        if not q and self.cat == "all" and RECENT_EMOJIS:
-            await _mount_section("Recent", [(e, "recent") for e in RECENT_EMOJIS[:8]])
-        for cid, title, items in EMOJI_CATEGORIES:
-            if self.cat != "all" and cid != self.cat:
-                continue
-            filtered = [(em, desc) for em, desc in items if not q or q in desc.lower() or q in em]
-            await _mount_section(title, filtered)
+        if q:
+            for _, title, items in EMOJI_CATEGORIES:
+                filtered = [(em, desc) for em, desc in items if q in desc.lower() or q in em]
+                await _mount_section(title, filtered)
+        elif self.cat == "recent":
+            desc_map = {em: desc for _, _, items in EMOJI_CATEGORIES for em, desc in items}
+            rec = [(e, desc_map.get(e, "recent")) for e in RECENT_EMOJIS]
+            all_rest = []
+            for _, _, items in EMOJI_CATEGORIES:
+                for em, desc in items:
+                    if em not in RECENT_EMOJIS:
+                        all_rest.append((em, desc))
+            await _mount_section("", rec + all_rest[:27])
+        elif self.cat == "symbols":
+            sym_items = [x for x in EMOJI_CATEGORIES[2][2] if any(w in x[1] for w in ("check", "cross", "warning", "lock", "key", "pin", "fire", "zap", "100"))]
+            await _mount_section("", sym_items or EMOJI_CATEGORIES[2][2])
+        else:
+            for cid, _, items in EMOJI_CATEGORIES:
+                if cid == self.cat:
+                    await _mount_section("", items)
+        self._update_hint()
+
+    def _update_hint(self):
+        try:
+            name = getattr(self.tiles[self.sel_idx], "em_desc", "emoji") if self.tiles else "none"
+            self.query_one("#em-hint", Static).update(
+                f":{name}: selected · ←↑↓→ move · Enter insert · Tab category · Esc close"
+            )
+        except NoMatches:
+            pass
+
+    def _select_tile(self, new_idx: int):
+        if not self.tiles:
+            return
+        self.tiles[self.sel_idx].remove_class("sel")
+        self.sel_idx = max(0, min(len(self.tiles) - 1, new_idx))
+        self.tiles[self.sel_idx].add_class("sel")
+        self._update_hint()
+
+    def _pick_emoji(self, em: str):
+        if em in RECENT_EMOJIS:
+            RECENT_EMOJIS.remove(em)
+        RECENT_EMOJIS.insert(0, em)
+        del RECENT_EMOJIS[12:]
+        self.dismiss(em)
+
+    async def on_key(self, event):
+        if event.key == "tab":
+            event.stop()
+            event.prevent_default()
+            nxt = self.tab_order[(self.tab_order.index(self.cat) + 1) % len(self.tab_order)]
+            self.cat = nxt
+            for b in self.query(".em-tab"):
+                b.set_class(b.id == f"emtab-{nxt}", "active")
+            await self._render_grid(self.query_one("#em-search", Input).value)
+        elif event.key in ("left", "right", "up", "down") and self.tiles:
+            step = {"left": -1, "right": 1, "up": -9, "down": 9}[event.key]
+            self._select_tile(self.sel_idx + step)
+            event.stop()
+            event.prevent_default()
+
+    def on_input_submitted(self, event: Input.Submitted):
+        if event.input.id == "em-search" and self.tiles:
+            self._pick_emoji(self.tiles[self.sel_idx].emoji)
 
     async def on_input_changed(self, event: Input.Changed):
         if event.input.id == "em-search":
@@ -909,12 +1001,7 @@ class EmojiSendScreen(ModalScreen):
     async def on_button_pressed(self, event: Button.Pressed):
         btn = event.button
         if isinstance(btn, EmojiTileButton):
-            em = btn.emoji
-            if em in RECENT_EMOJIS:
-                RECENT_EMOJIS.remove(em)
-            RECENT_EMOJIS.insert(0, em)
-            del RECENT_EMOJIS[12:]
-            self.dismiss(em)
+            self._pick_emoji(btn.emoji)
             return
         bid = btn.id or ""
         if bid == "em-cancel":
@@ -1134,7 +1221,7 @@ class AttachMenuScreen(ModalScreen):
     def compose(self) -> ComposeResult:
         items = [
             ("files", "Files & folders", "^F"),
-            ("code", "Code file / snippet", "</>"),
+            ("img", "Image / screenshot", "^I"),
             ("paste", "Paste from clipboard", "^V"),
             ("git", "Share git status", "/git"),
         ]
@@ -1142,7 +1229,7 @@ class AttachMenuScreen(ModalScreen):
             for op, label, key in items:
                 lbl = Text.assemble((f"{label:<28}", T["text"]), (f"{key:>8}", T["muted"]))
                 yield Button(lbl, id=f"att-{op}", compact=True, flat=True, classes="att-item")
-            yield Static("↑↓ select · Enter choose · Esc close", id="att-hint")
+            yield Static("↑↓ select · Enter choose · Esc close · drag a file here to attach", id="att-hint")
 
     def on_mount(self):
         self.query_one("#att-files", Button).focus()
@@ -1471,10 +1558,10 @@ Screen { background: $tc-bg; layers: base overlay; }
 .room-btn:hover { background: $tc-accent 15%; color: $tc-accent; }
 .room-btn.active { background: $tc-green 22%; color: $tc-green; text-style: bold; }
 #side-bottom { height: auto; padding: 1 1; border-top: solid $tc-edge; background: $tc-panel; }
-#side-btns { height: 1; margin-bottom: 1; }
-.side-act { min-width: 8; width: auto; height: 1; padding: 0 1; margin-right: 1;
-            background: $tc-bg; color: $tc-muted; border: none; }
-.side-act:hover { background: $tc-accent 22%; color: $tc-accent; text-style: bold; }
+#side-btns { height: 3; margin-bottom: 1; }
+.side-act { min-width: 8; width: auto; height: 3; padding: 0 1; margin-right: 1;
+            background: $tc-bg; color: $tc-text; border: round $tc-edge; content-align: center middle; }
+.side-act:hover { border: round $tc-accent; background: $tc-accent 18%; color: $tc-accent; text-style: bold; }
 #side-footer { height: auto; padding: 0; background: transparent; text-align: left; }
 #chan-bar { height: 2; background: $tc-bg; border-bottom: solid $tc-edge; padding: 0 2; align-vertical: middle; }
 #chan-info { width: 1fr; height: 1; overflow: hidden; }
@@ -1528,6 +1615,7 @@ Screen { background: $tc-bg; layers: base overlay; }
 .b.highlight { background: $tc-amber 20%; border-left: thick $tc-amber; padding: 0 2; }
 .b.welcome { width: 74; max-width: 94%; background: $tc-panel; border: round $tc-accent; padding: 1 3; }
 .sys { width: 1fr; height: auto; color: $tc-faint; text-align: center; margin-bottom: 1; }
+.date-div { width: 1fr; height: 1; color: $tc-faint; text-align: center; margin: 1 0; }
 .divider { width: 1fr; height: auto; color: $tc-red; text-style: bold; text-align: center; margin-bottom: 1; }
 
 .msg-head { width: auto; height: 1; margin-bottom: 0; align-vertical: middle; }
@@ -1562,7 +1650,7 @@ Screen { background: $tc-bg; layers: base overlay; }
                     background: transparent; color: $tc-muted; border: none; }
 #btn-cancel-reply:hover { color: $tc-red; }
 
-#rec-bar { display: none; height: 1; background: $tc-bg; border-left: thick $tc-red;
+#rec-bar { display: none; height: 3; background: $tc-red 10%; border: round $tc-red;
            padding: 0 1; margin-bottom: 0; align-vertical: middle; }
 #rec-bar.show { display: block; }
 #rec-text { width: 1fr; height: 1; color: $tc-red; text-style: bold; }
@@ -1578,15 +1666,17 @@ Screen { background: $tc-bg; layers: base overlay; }
             background: $tc-bg; color: $tc-muted; border: round $tc-edge; content-align: center middle; }
 .comp-btn:hover { border: round $tc-accent; color: $tc-accent; background: $tc-accent 12%; }
 .comp-btn:focus { border: round $tc-edge; background: $tc-bg; color: $tc-accent; }
-.comp-mic { margin-right: 0; margin-left: 1; color: $tc-accent; }
+.comp-mic { min-width: 6; margin-right: 0; margin-left: 1; color: $tc-text; }
 .comp-mic.recording { border: round $tc-red; color: $tc-red; background: $tc-red 15%; }
-.comp-send { margin-right: 0; margin-left: 1; color: $tc-green; }
-.comp-send:hover { border: round $tc-green; color: $tc-green; background: $tc-green 15%; }
-.voice-seek { width: 28; height: 1; margin-top: 1; }
-.voice-controls { width: auto; height: 1; margin-top: 1; }
-.voice-play { min-width: 14; width: auto; height: 1; padding: 0 2;
-              background: $tc-bg; color: $tc-green; border: none; text-style: bold; }
-.voice-play:hover { background: $tc-green 20%; color: $tc-green; }
+.comp-send { margin-right: 0; margin-left: 1; border: round $tc-accent; color: $tc-accent; background: $tc-accent 14%; }
+.comp-send:hover { border: round $tc-accent; color: $tc-bg; background: $tc-accent; }
+.voice-card { width: auto; height: auto; padding: 0 1; align-vertical: middle; }
+.voice-seek { width: 28; height: 1; margin: 0 1; }
+.voice-meta { width: auto; height: 1; margin-right: 1; color: $tc-muted; }
+.voice-controls { width: auto; height: 1; margin-top: 0; }
+.voice-play { min-width: 12; width: auto; height: 1; padding: 0 1;
+              background: $tc-bg; color: $tc-accent; border: none; text-style: bold; }
+.voice-play:hover { background: $tc-accent 20%; color: $tc-accent; }
 .voice-rewind, .voice-skip { min-width: 4; width: auto; height: 1; padding: 0 1; margin-left: 1;
                 background: $tc-bg; color: $tc-muted; border: none; }
 .voice-rewind:hover, .voice-skip:hover { background: $tc-accent 20%; color: $tc-accent; }
@@ -1780,13 +1870,13 @@ class ChatApp(App):
     TITLE = "TermChat"
     CSS = CSS
     BINDINGS = [
-        Binding("f1", "about", "About"),
-        Binding("f2", "keys", "Fingerprints"),
+        Binding("f1", "about", "Help"),
+        Binding("f2", "keys", "Security"),
         Binding("ctrl+k", "search_chat", "Search"),
         Binding("ctrl+t", "theme_picker", "Theme"),
         Binding("ctrl+f", "open_files", "Files"),
+        Binding("ctrl+b", "toggle_sidebar", "Channels"),
         Binding("ctrl+r", "toggle_voice", "Voice"),
-        Binding("ctrl+b", "toggle_sidebar", "Sidebar", show=False),
         Binding("ctrl+l", "clear", "Clear"),
         Binding("escape", "cancel_reply", "Cancel reply", show=False),
         Binding("tab", "complete", "Autocomplete", show=False, priority=True),
@@ -1876,6 +1966,7 @@ class ChatApp(App):
         self._hist_draft: str = ""
         self.sidebar_hidden_by_user: bool = False
         self._unseen_below: int = 0
+        self._last_date_str: str | None = None
 
     def _load_hidden_offline(self) -> set[str]:
         try:
@@ -1996,9 +2087,9 @@ class ChatApp(App):
             with Horizontal(id="topbar"):
                 yield Static(id="brand")
                 yield Static("", id="p-new", classes="pill warn")
-                yield Static("", id="p-online", classes="pill info")
                 yield Static("", id="p-conn", classes="pill info")
                 yield Static("", id="p-lock", classes="pill info")
+                yield Static("", id="p-online", classes="pill info")
             with Horizontal(id="body"):
                 with Vertical(id="side"):
                     with VerticalScroll(id="side-scroll"):
@@ -2009,12 +2100,10 @@ class ChatApp(App):
                         yield Static(id="people")
                         yield Button("", id="btn-offline", compact=True, flat=True)
                         yield Vertical(id="offline-box")
-                        yield Static(id="security")
-                        yield Static(id="shortcuts")
                     with Vertical(id="side-bottom"):
                         with Horizontal(id="side-btns"):
-                            yield Button("/invite", id="btn-side-invite", compact=True, flat=True, classes="side-act")
-                            yield Button("F2 Security", id="btn-side-sec", compact=True, flat=True, classes="side-act")
+                            yield Button("/invite", id="btn-side-invite", compact=True, classes="side-act")
+                            yield Button("F2 Security", id="btn-side-sec", compact=True, classes="side-act")
                         yield Static(id="side-footer")
                 with Vertical(id="main"):
                     with Horizontal(id="chan-bar"):
@@ -2046,9 +2135,9 @@ class ChatApp(App):
                                          tooltip="Paste code snippet")
                             yield Button(ICONS["emoji"], id="btn-emoji", classes="comp-btn", compact=True,
                                          tooltip="Send emoji / icon")
-                            yield Input(placeholder="Message everyone...   (@ for private, / for commands)",
+                            yield Input(placeholder="Message #general...",
                                         id="input", suggester=Complete(self))
-                            yield Button(ICONS["mic"], id="btn-voice", classes="comp-btn comp-mic", compact=True,
+                            yield Button("Mic", id="btn-voice", classes="comp-btn comp-mic", compact=True,
                                          tooltip="Record voice message (Ctrl+R)")
                             yield Button(ICONS["send"], id="btn-send", classes="comp-btn comp-send", compact=True,
                                          tooltip="Send message")
@@ -2061,7 +2150,10 @@ class ChatApp(App):
         self.w_people = self.query_one("#people", Static)
         self.w_offline_btn = self.query_one("#btn-offline", Button)
         self.w_offline_box = self.query_one("#offline-box", Vertical)
-        self.w_security = self.query_one("#security", Static)
+        try:
+            self.w_security = self.query_one("#security", Static)
+        except NoMatches:
+            self.w_security = None
         self.w_mode = self.query_one("#mode", Static)
         self.w_typing = self.query_one("#typing", Static)
         self.w_input = self.query_one("#input", Input)
@@ -2190,13 +2282,18 @@ class ChatApp(App):
         self.render_chan_bar()
         self.refresh_top()
         self.update_mode(self.w_input.value)
+        try:
+            self.w_input.placeholder = f"Message #{self.current_room}..."
+        except Exception:
+            pass
         await self.rebuild_chat()
 
     def _section_head(self, t: Text, title: str):
         t.append(f"{title}\n", style=f"bold {T['faint']}")
-        t.append("─" * 28 + "\n", style=T["edge"])
 
     def render_security(self):
+        if getattr(self, "w_security", None) is None:
+            return
         t = Text()
         self._section_head(t, "SECURITY")
         t.append("Cipher  ", style=T["faint"])
@@ -2221,6 +2318,10 @@ class ChatApp(App):
         self.w_security.update(t)
 
     def render_shortcuts(self):
+        try:
+            w = self.query_one("#shortcuts", Static)
+        except NoMatches:
+            return
         s = Text()
         self._section_head(s, "SHORTCUTS")
         for k, v in [("hello", "everyone"), ("@name", "private msg"), (f"{ICONS['attach']} / ^F", "files & folders"),
@@ -2232,7 +2333,7 @@ class ChatApp(App):
             s.append(f"{k}{pad}", style=T["accent"])
             s.append(f"{v}\n", style=T["muted"])
         s.rstrip()
-        self.query_one("#shortcuts", Static).update(s)
+        w.update(s)
 
     # ------------------------------------------------------------ splash
     def render_splash(self):
@@ -2584,7 +2685,8 @@ class ChatApp(App):
         mine = d["name"] == self.username
         head = Text()
         head.append(f"{hhmm(d)}  ", style=T["faint"])
-        head.append("You" if mine else d["name"], style=f"bold {T['accent'] if mine else color_for(d['name'])}")
+        author_lbl = "You" if mine else d["name"]
+        head.append(f"{author_lbl:<10}", style=f"bold {T['accent'] if mine else color_for(d['name'])}")
         if d.get("deleted"):
             parts = [Text("⊘ This message was deleted", style=f"italic {T['faint']}")]
             cls = "mine" if mine else "theirs"
@@ -2592,15 +2694,18 @@ class ChatApp(App):
 
         text, tag = self.read_group(d)
         if tag == "(enc)":
-            head.append("  ◆", style=T["green"])
+            head.append("◆", style=T["green"])
         elif tag == "(plain)":
-            head.append("  ▲ unencrypted", style=T["amber"])
+            head.append("▲ unencrypted", style=T["amber"])
         if d.get("edited"):
             head.append("  (edited)", style=T["faint"])
+        if mine and tag != "(locked)":
+            head.append("  ✓ Sent", style=T["green"])
         parts = []
         snippet = ""
         if tag == "(locked)":
-            parts.append(Text("Can't decrypt: wrong or missing team password", style=f"italic {T['red']}"))
+            parts.append(Text.assemble(("✕ Can't decrypt – key mismatch  ", f"bold {T['red']}"),
+                                       ("F2 Check keys", f"bold {T['text']}")))
             cls = "locked"
         else:
             reply_hdr, clean_text = decode_reply(text)
@@ -2640,7 +2745,8 @@ class ChatApp(App):
         parts = []
         snippet = ""
         if tag == "(locked)":
-            parts.append(Text("Can't decrypt this message (key mismatch)", style=f"italic {T['red']}"))
+            parts.append(Text.assemble(("✕ Can't decrypt – key mismatch  ", f"bold {T['red']}"),
+                                       ("F2 Check keys", f"bold {T['text']}")))
             cls = "locked"
         else:
             reply_hdr, clean_text = decode_reply(text)
@@ -2667,12 +2773,30 @@ class ChatApp(App):
         self.w_chat.mount(row)
         return row
 
+    def _maybe_date_divider(self, ts):
+        lt = time.localtime(ts or time.time())
+        key = time.strftime("%Y-%m-%d", lt)
+        if key == self._last_date_str:
+            return
+        self._last_date_str = key
+        today = time.strftime("%Y-%m-%d", time.localtime())
+        yest = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
+        day_lbl = time.strftime("%-d %B", lt) if sys.platform != "win32" else time.strftime("%d %B", lt).lstrip("0")
+        if key == today:
+            label = f"Today, {day_lbl}"
+        elif key == yest:
+            label = f"Yesterday, {day_lbl}"
+        else:
+            label = day_lbl
+        self.w_chat.mount(Static(Text(f"────────────────────  {label}  ────────────────────", style=T["faint"]), classes="date-div"))
+
     def render_item(self, s):
         k = s["k"]
         if k == "chat":
             d = s["d"]
             if (d.get("room") or "general") != self.current_room:
                 return
+            self._maybe_date_divider(d.get("ts"))
             head, body, cls, mine, can_act, snippet = self.build_chat(d)
             mid = d.get("mid")
             bub = MessageBox(head, body, classes=f"b {cls}", mid=mid, author=d["name"],
@@ -2687,6 +2811,7 @@ class ChatApp(App):
             return
         if k == "private":
             d = s["d"]
+            self._maybe_date_divider(d.get("ts"))
             head, body, cls, mine, can_act, snippet = self.build_private(d)
             mid = d.get("mid")
             peer = d["to"] if mine else d["frm"]
@@ -2703,7 +2828,7 @@ class ChatApp(App):
                 text = "──  " + text.strip("- ") + "  ──"
             self.w_chat.mount(Static(Text(text), classes="sys"))
         elif k == "divider":
-            self.w_chat.mount(Static(Text("──  new messages  ──"), classes="divider"))
+            self.w_chat.mount(Static(Text("──────────────────────  NEW  ──────────────────────"), classes="divider"))
         elif k == "error":
             self.mount_row(Bubble(Text.assemble(("✖ ", f"bold {T['red']}"), (s["text"], T["text"])), classes="b err"), "left")
         elif k == "info":
@@ -2725,10 +2850,13 @@ class ChatApp(App):
         elif k == "voice":
             if s.get("room") and s.get("room") != self.current_room:
                 return
-            t = Text()
-            t.append(f"{ICONS['mic']} VOICE MESSAGE", style=f"bold {T['green']}")
-            t.append(f"  {s['sub']}  ◆\n", style=T["muted"])
-            t.append(f"Duration {s['dur']}  ·  {s.get('kb', 1)} KB", style=T["text"])
+            hdr = Text()
+            hdr.append(f"{hhmm(s)}  ", style=T["faint"])
+            hdr.append(f"{ICONS['mic']} VOICE MESSAGE", style=f"bold {T['green']}")
+            hdr.append(f"  {s['sub']}", style=T["muted"])
+            meta_txt = Text.assemble((f"0:00 / {s['dur']}  ", T["text"]),
+                                     (f"{s.get('kb', 1)} KB ", T["faint"]),
+                                     ("◆", T["green"]))
             p = Path(s["path"])
             btn = VoicePlayButton(p, s["dur"], float(s.get("dur_sec") or 0.0),
                                   label=f"{ICONS['play']} Play {s['dur']}",
@@ -2740,9 +2868,14 @@ class ChatApp(App):
                                   compact=True, flat=True, tooltip="Jump forward 10s")
             rew = VoiceRewindButton(btn, label=ICONS["rewind"], classes="voice-rewind",
                                     compact=True, flat=True, tooltip="Rewind to start (0:00)")
-            self.mount_row(Vertical(Static(t), seek, Horizontal(btn, back, fwd, rew, classes="voice-controls"),
-                                    classes="b file"),
-                           s.get("side", "left"))
+            self.mount_row(
+                Vertical(
+                    Static(hdr),
+                    Horizontal(btn, seek, Static(meta_txt, classes="voice-meta"), back, fwd, rew, classes="voice-card"),
+                    classes="b file",
+                ),
+                s.get("side", "left"),
+            )
         elif k == "welcome":
             t = Text()
             t.append(logo_text())
@@ -2776,6 +2909,7 @@ class ChatApp(App):
             self._pause_voice_btn(self.active_voice_btn)
         await self.w_chat.remove_children()
         self.bubbles.clear()
+        self._last_date_str = None
         self._clear_jump_bar()
         for s in self.items:
             self.render_item(s)
@@ -2937,7 +3071,7 @@ class ChatApp(App):
         self.joined = True
         self.attempt = 0
         self.conn, self.steps["connect"] = "ok", "ok"
-        self.w_input.placeholder = "Message everyone...   (@ for a private message, / for commands)"
+        self.w_input.placeholder = f"Message #{self.current_room}..."
         self.render_splash()
         self.render_security()
         self.refresh_top()
@@ -3298,9 +3432,16 @@ class ChatApp(App):
             if active:
                 bar.add_class("show")
                 btn.add_class("recording")
+                self.w_input.display = False
+                self.w_mode.update(Text.assemble(
+                    (f"RECORDING TO #{self.current_room} ", f"bold {T['accent']}"),
+                    ("· encrypted with the team password", T["green"]),
+                ))
             else:
                 bar.remove_class("show")
                 btn.remove_class("recording")
+                self.w_input.display = True
+                self.update_mode(self.w_input.value)
         except NoMatches:
             pass
 
@@ -3647,7 +3788,7 @@ class ChatApp(App):
                 return
 
             def on_att(op):
-                if op == "files":
+                if op in ("files", "img"):
                     self.action_open_files()
                 elif op == "code":
                     def on_paste(res):
@@ -3991,6 +4132,7 @@ class ChatApp(App):
         self.items.clear()
         self.bubbles.clear()
         self.group_log.clear()
+        self._last_date_str = None
         self._clear_jump_bar()
         self.w_chat.remove_children()
         self.refresh_top()
