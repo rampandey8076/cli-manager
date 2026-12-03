@@ -145,16 +145,16 @@ def describe_address(raw: str, default_no_tls: bool = False):
         return False, "Addresses can't contain spaces."
     compact = s.replace("-", "").replace(" ", "")
     if len(compact) == 11 and compact.isalnum() and not parse_invite(s):
-        return False, "Looks like an invite code, but the checksum failed. Check for typos."
+        return False, "Looks like an invite, but the checksum failed."
     try:
         ep = parse_address(s, default_no_tls=default_no_tls)
     except ValueError:
-        return False, "Not recognised. Try an invite code, a wss:// URL or host:port."
+        return False, "Not recognised. Try an invite, wss:// URL or host:port."
     where = f"{ep.host}:{ep.port}" if ep.port not in ("443", "80") else ep.host
     if ep.is_invite:
         return True, f"Invite code OK -> {where}"
     if ep.verify_ca:
-        return True, f"Public relay -> {where} (verified TLS)"
+        return True, f"Public relay -> {where}"
     return True, f"Direct connection -> {where}"
 
 

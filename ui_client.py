@@ -1805,7 +1805,7 @@ class JoinApp(App):
                                  classes="join-lbl")
                     yield Input(value=self.default_pw, password=True, placeholder="Enter team password (or leave blank)",
                                 id="join-pw", classes="join-input")
-                    yield Static("Used to encrypt your group conversations.  F2 shows or hides it.", classes="join-hint", id="join-pw-hint")
+                    yield Static("Used to encrypt your group conversations.", classes="join-hint", id="join-pw-hint")
                     yield Static("", id="join-err")
                     with Horizontal(id="join-actions"):
                         yield Button(Text("[ Join workspace ]", style=f"bold {T['bg']}"), id="join-submit", compact=True, flat=True)
@@ -1840,9 +1840,7 @@ class JoinApp(App):
     def on_input_changed(self, event: Input.Changed):
         """Live feedback while typing, so mistakes show up before pressing Join."""
         inp = event.input
-        inp.remove_class("bad")
-        if self.query_one("#join-err", Static).has_class("show"):
-            self.query_one("#join-err", Static).remove_class("show")
+        inp.remove_class("bad")  # colour only; the error banner stays put so the layout never shifts
         if inp.id == "join-addr":
             state, msg = describe_address(inp.value, default_no_tls=self.default_no_tls)
             if state is None:
@@ -1862,7 +1860,7 @@ class JoinApp(App):
         pw.password = not pw.password
         self._set_hint("#join-pw-hint",
                        "Password is visible. F2 hides it." if not pw.password
-                       else "Used to encrypt your group conversations.  F2 shows or hides it.", T["faint"])
+                       else "Used to encrypt your group conversations.", T["faint"])
 
     def _fail(self, msg: str, field_id: str):
         self._show_error(msg)
