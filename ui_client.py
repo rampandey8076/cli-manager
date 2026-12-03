@@ -2282,7 +2282,7 @@ class ChatApp(App):
                     with Vertical(id="side-bottom"):
                         with Horizontal(id="side-btns"):
                             yield Button("/invite", id="btn-side-invite", compact=True, classes="side-act")
-                            yield Button("F2 Security", id="btn-side-sec", compact=True, classes="side-act")
+                            yield Button("F2 Keys", id="btn-side-sec", compact=True, classes="side-act")
                         yield Static(id="side-footer")
                 with Vertical(id="main"):
                     with Horizontal(id="chan-bar"):
@@ -3426,7 +3426,7 @@ class ChatApp(App):
         elif t == "file":
             self.receive_file(d)
         elif t == "users":
-            self.keys = d.get("keys", {})
+            self.keys.update(d.get("keys", {}))
             self.online = set(d["users"])
             self.render_people()
             self.refresh_top()
