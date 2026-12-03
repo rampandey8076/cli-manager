@@ -169,6 +169,89 @@ def join():
         break
 
 
+def run_notify_daemon():
+    """Lightweight background notifier: alerts on new messages/errors & when internet reconnects."""
+    cfg = load()
+    default_no_tls = os.environ.get("TERMCHAT_NO_TLS") == "1"
+    raw_host = os.environ.get("TERMCHAT_SERVER") or cfg.get("host") or DEFAULT_SERVER_URL
+    ep = parse_address(raw_host, default_no_tls=default_no_tls)
+    name = (cfg.get("name") or ask("Your name", "")).strip().lower()
+    password = os.environ.get("TERMCHAT_PASSWORD") or getpass("Write password for notifications (hidden, Enter = none): ")
+
+    from cryptography.hazmat.primitives import serialization
+    from websockets.asyncio.client import connect
+    from crypto import b64e, dm_key, group_key, load_identity, make_ca_ssl_context, make_dh_proof, pw_verify_tag, unseal
+    from notify import notify_desktop
+
+    priv = load_identity(name)
+    pub = b64e(priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))
+    print(f"TermChat background notifier running for {name} @ {ep.display} (Ctrl+C to stop)...")
+
+    async def _loop():
+        import ssl
+        import time
+        keys = {}
+        last_err = ""
+        was_down = False
+        while True:
+            kw = {}
+            if ep.scheme == "wss":
+                if ep.verify_ca:
+                    kw["ssl"] = make_ca_ssl_context()
+                else:
+                    ctx = ssl.create_default_context()
+                    ctx.check_hostname = False
+                    ctx.verify_mode = ssl.CERT_NONE
+                    kw["ssl"] = ctx
+            try:
+                async with connect(ep.ws_url, open_timeout=18 if ep.verify_ca else 6, ping_interval=15, ping_timeout=10, **kw) as ws:
+                    await ws.send(json.dumps({"type": "hello"}))
+                    ch = json.loads(await asyncio.wait_for(ws.recv(), timeout=4.0))
+                    gkey = group_key(password, ch.get("salt", "")) if password else None
+                    proof = make_dh_proof(priv, ch["srv_pub"], ch["nonce"], name) if ch.get("type") == "challenge" else ""
+                    await ws.send(json.dumps({
+                        "type": "join", "name": name, "pub": pub, "proof": proof,
+                        "pw_tag": pw_verify_tag(gkey), "notify_only": True, "since_mid": 999999999,
+                    }))
+                    if was_down:
+                        notify_desktop("TermChat Connected", f"Internet reached: {ep.display}")
+                        was_down = False
+                    last_err = ""
+                    async for raw in ws:
+                        d = json.loads(raw)
+                        t = d.get("type")
+                        if t == "users":
+                            keys.update(d.get("keys", {}))
+                        elif t == "chat" and d.get("name") != name:
+                            if time.time() - (d.get("ts") or 0) < 30:
+                                txt = d.get("text", "")
+                                if d.get("ct") and gkey:
+                                    try:
+                                        txt = unseal(gkey, d["ct"])
+                                    except Exception:
+                                        txt = "New encrypted message"
+                                notify_desktop(f"#{d.get('room') or 'general'} · {d['name']}", txt[:160])
+                        elif t == "private" and d.get("frm") != name:
+                            txt = "New private message"
+                            if d.get("ct") and d.get("frm") in keys:
+                                try:
+                                    txt = unseal(dm_key(priv, keys[d["frm"]]), d["ct"])
+                                except Exception:
+                                    pass
+                            notify_desktop(f"Private DM · {d['frm']}", txt[:160])
+                        elif t == "error":
+                            notify_desktop("TermChat Error", d.get("text", "Server error"))
+            except Exception as e:
+                was_down = True
+                err_s = str(e) or type(e).__name__
+                if err_s != last_err:
+                    last_err = err_s
+                    notify_desktop("TermChat Connection Issue", err_s[:160])
+                await asyncio.sleep(3.0)
+
+    asyncio.run(_loop())
+
+
 def _parse_serve_args(argv, force_public=False):
     public = True if force_public else (os.environ.get("TERMCHAT_LAN_ONLY") != "1")
     preferred = "auto"
@@ -289,6 +372,8 @@ if __name__ == "__main__":
             serve(force_public=False)
         elif len(sys.argv) > 1 and sys.argv[1] == "public":
             serve(force_public=True)
+        elif len(sys.argv) > 1 and sys.argv[1] in ("--notify", "notify"):
+            run_notify_daemon()
         elif len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
             print(__doc__)
         else:

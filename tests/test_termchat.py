@@ -561,6 +561,16 @@ class VoiceAndIconTests(unittest.TestCase):
         self.assertEqual(ref[0], repo_file)
         self.assertEqual(ref[1], 12)
 
+    def test_desktop_notify_and_ps_escape(self):
+        from unittest import mock
+        import notify
+        self.assertEqual(notify._escape_ps("it's\nfine"), "it''s fine")
+        with mock.patch("notify.platform.system", return_value="Linux"), \
+             mock.patch("notify.shutil.which", return_value="/usr/bin/notify-send"), \
+             mock.patch("notify.subprocess.Popen") as popen:
+            notify.notify_desktop("TermChat", "New message")
+            popen.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

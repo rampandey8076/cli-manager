@@ -68,6 +68,7 @@ from crypto import (
 )
 from db import ClientDB
 from invite import Endpoint, encode_invite, lan_ip, parse_address
+from notify import notify_desktop
 from voice import fmt_duration, play_audio_blocking, start_playback, start_recording, stop_playback, stop_recording, wav_duration
 
 
@@ -2656,6 +2657,8 @@ class ChatApp(App):
 
     def add_error(self, text):
         self.push({"k": "error", "text": text})
+        if self.blurred:
+            notify_desktop("TermChat Error", text)
 
     def add_info(self, title, lines):
         """lines: list of lines, each a list of (text, theme-color-name) pieces."""
@@ -2758,7 +2761,7 @@ class ChatApp(App):
                 kw["ssl"] = ctx
 
         async def _open(url: str, conn_kw: dict):
-            async with connect(url, max_size=MAX_WS, open_timeout=6,
+            async with connect(url, max_size=MAX_WS, open_timeout=18 if self.verify_ca else 6,
                                ping_interval=10, ping_timeout=8, **conn_kw) as ws:
                 if self.scheme == "wss":
                     if self.verify_ca:
@@ -2835,6 +2838,8 @@ class ChatApp(App):
         if self.was_joined and attempts > 1:
             self.add_system("Reconnected")
             self.notify("You are back online.", title="Reconnected", timeout=3)
+            if self.blurred:
+                notify_desktop("TermChat Reconnected", "Internet / server connection restored.")
         self.was_joined = True
         self.min_splash_done = True
         self.close_splash()
@@ -2900,6 +2905,11 @@ class ChatApp(App):
             live = time.time() - (d.get("ts") or 0) < 30
             if not mine:
                 self.note_unread()
+                if live and self.blurred:
+                    notify_desktop(
+                        f"#{d.get('room') or 'general'} · {d['name']}",
+                        make_snippet(text) if tag != "(locked)" else "New encrypted message",
+                    )
                 if live and tag != "(locked)" and re.search(rf"(?<!\w)@{re.escape(self.username)}\b", text, re.I):
                     self.bell()
                     self.notify(f"{d['name']} mentioned you", title="Mention", timeout=4)
@@ -2921,6 +2931,9 @@ class ChatApp(App):
                 self.note_unread()
                 if time.time() - (d.get("ts") or 0) < 30:
                     self.bell()
+                    if self.blurred:
+                        ptxt, ptag = self.read_private(d)
+                        notify_desktop(f"Private DM · {d['frm']}", make_snippet(ptxt) if ptag != "(locked)" else "New private message")
                 if mid is not None and self.receipts:
                     if self.blurred:
                         self.pending_seen.append((mid, d["frm"]))
@@ -3091,10 +3104,14 @@ class ChatApp(App):
                        "dur": dur_str, "dur_sec": round(dur, 2), "kb": len(data) // 1024 + 1, "path": str(dest)})
             self._save_local_state()
             self.notify(f"Voice message ({dur_str}) from {sender}", title="Voice message", timeout=5)
+            if self.blurred:
+                notify_desktop(f"Voice message · {sender}", f"{dur_str} ({scope})")
             return
         self.push({"k": "file", "title": "FILE RECEIVED", "sub": f"from {sender} {scope}",
                    "name": f"{dest.name}  ({len(data) // 1024 + 1} KB)", "extra": f"saved in {dest}"})
         self.notify(f"{dest.name} from {sender}", title="File received", timeout=5)
+        if self.blurred:
+            notify_desktop(f"File received · {sender}", dest.name)
 
     # ---- outgoing ----
     def clear_reply(self):

@@ -187,7 +187,7 @@ def _parse_mid(data):
 
 
 def users_msg():
-    return pack(type="users", users=sorted(c["name"] for c in CLIENTS.values()), keys=dict(KEYS))
+    return pack(type="users", users=sorted(c["name"] for c in CLIENTS.values() if not c.get("notify_only")), keys=dict(KEYS))
 
 
 def find_user(name):
@@ -259,8 +259,9 @@ async def handler(ws):
                                "termchat_data.json."))
             return
         old_ws = find_user(name)
+        notify_only = bool(data.get("notify_only"))
         reconnected = False
-        if old_ws is not None:
+        if old_ws is not None and not notify_only:
             CLIENTS.pop(old_ws, None)
             reconnected = True
             try:
@@ -293,7 +294,7 @@ async def handler(ws):
                 if PINS:
                     await ws.send(pack(type="pins", mids=sorted(PINS)))
                 await ws.send(pack(type="system", text="--- end of history ---"))
-        pending = INBOX.get(name, [])
+        pending = INBOX.get(name, []) if not notify_only else []
         if pending:
             await ws.send(pack(type="system", text=f"--- {len(pending)} private message(s) while you were offline ---"))
             for m in pending:
@@ -301,10 +302,11 @@ async def handler(ws):
             INBOX.pop(name, None)
         save()
 
-        CLIENTS[ws] = {"name": name, "pub": pub}
-        if not reconnected:
+        CLIENTS[ws] = {"name": name, "pub": pub, "notify_only": notify_only}
+        if not reconnected and not notify_only:
             broadcast(CLIENTS.keys(), pack(type="system", text=f"{name} joined"))
-        broadcast(CLIENTS.keys(), users_msg())
+        if not notify_only:
+            broadcast(CLIENTS.keys(), users_msg())
 
         async for raw in ws:
             data = json.loads(raw)
@@ -512,9 +514,11 @@ async def handler(ws):
         pass
     finally:
         if ws in CLIENTS:
-            name = CLIENTS.pop(ws)["name"]
-            broadcast(CLIENTS.keys(), pack(type="system", text=f"{name} left"))
-            broadcast(CLIENTS.keys(), users_msg())
+            info = CLIENTS.pop(ws)
+            if not info.get("notify_only"):
+                name = info["name"]
+                broadcast(CLIENTS.keys(), pack(type="system", text=f"{name} left"))
+                broadcast(CLIENTS.keys(), users_msg())
 
 
 def health_check(connection, request):
