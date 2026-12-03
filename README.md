@@ -1,283 +1,215 @@
-&#x20;\<p align="center">
-&#x20; \<img src="assets/icons/logo.svg" alt="TermChat Logo" width="90" height="90" />
-\</p>
+<!-- ==================== HEADER ==================== -->
+<p align="center">
+  <img src="assets/icons/logo.svg" alt="TermChat logo" width="96" />
+</p>
 
-\<h1 align="center">TermChat\</h1>
+<h1 align="center">TermChat</h1>
 
-\<p align="center">
-&#x20; \<strong>An End-to-End Encrypted Collaboration Workspace Built Inside Your Terminal.\</strong>
-\</p>
+<h3 align="center">Your terminal. Your team. Your workspace.</h3>
 
-\<p align="center">
-&#x20; Chat · Voice Messages · Code Sharing · File Transfer · Developer Tools
-\</p>
+<p align="center">
+  An end-to-end encrypted collaboration workspace that runs inside your terminal.<br />
+  <strong>Chat · Voice · Code · Files · Developer tools</strong>
+</p>
 
-\<p align="center">   \<a href="[https://cli-showcase.netlify.app/](https://cli-showcase.netlify.app/)">     \<strong>🌐 Explore Live Showcase\</strong>   \</a>   \&nbsp; · \&nbsp;   \<a href="[https://github.com/rampandey8076/cli-manager](https://github.com/rampandey8076/cli-manager)">     GitHub Repository   \</a> \</p>
+<p align="center">
+  <a href="https://cli-showcase.netlify.app/"><img src="https://img.shields.io/badge/Explore-Live%20Showcase-6366f1?style=for-the-badge&logo=netlify&logoColor=white" alt="Live Showcase" /></a>
+  <a href="https://github.com/rampandey8076/cli-manager"><img src="https://img.shields.io/badge/GitHub-Repository-181717?style=for-the-badge&logo=github" alt="GitHub Repository" /></a>
+</p>
 
-\<p align="center">   \<img src="[https://img.shields.io/badge/Python-3.10+-blue?logo=python](https://img.shields.io/badge/Python-3.10+-blue?logo=python)" />   \<img src="[https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)" />   \<img src="[https://img.shields.io/badge/Security-End--to--End%20Encryption-success](https://img.shields.io/badge/Security-End--to--End%20Encryption-success)" />   \<img src="[https://img.shields.io/badge/Storage-SQLite-blue](https://img.shields.io/badge/Storage-SQLite-blue)" /> \</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.10+-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-64748b?style=flat-square" alt="Cross platform" />
+  <img src="https://img.shields.io/badge/Database-SQLite-003B57?style=flat-square&logo=sqlite" alt="SQLite" />
+  <img src="https://img.shields.io/badge/UI-Textual-18181b?style=flat-square&logo=gnometerminal" alt="Terminal UI" />
+  <img src="https://img.shields.io/badge/Security-E2E%20Encrypted-16a34a?style=flat-square&logo=letsencrypt" alt="End-to-end encrypted" />
+</p>
 
----
+<p align="center">
+  <a href="#-why-termchat">Why</a> ·
+  <a href="#-screenshots">Screenshots</a> ·
+  <a href="#-features">Features</a> ·
+  <a href="#-quick-start">Quick start</a> ·
+  <a href="#-host-your-own-server">Host a server</a> ·
+  <a href="#-how-it-works">How it works</a> ·
+  <a href="#-security">Security</a> ·
+  <a href="#-team-raev">Team</a>
+</p>
 
-## 🚀 Explore TermChat
-
-**Want to see TermChat in action before installing it?**
-
-Visit our interactive project showcase to explore its features, interface, and capabilities.
-
-\<p align="center">
-&#x20; \<a href="[https://cli-showcase.netlify.app/](https://cli-showcase.netlify.app/)">
-&#x20;   \<img src="[https://img.shields.io/badge/OPEN%20LIVE%20SHOWCASE-Visit%20TermChat-2ea44f?style=for-the-badge&logo=netlify](https://img.shields.io/badge/OPEN%20LIVE%20SHOWCASE-Visit%20TermChat-2ea44f?style=for-the-badge\&logo=netlify)" />
-&#x20; \</a>
-\</p>
-
-**Live Demo:** [https://cli-showcase.netlify.app/](https://cli-showcase.netlify.app/)
-
----
-
-## 💡 What is TermChat?
-
-Developers and students spend a significant amount of time working inside terminals, editors, and development environments. However, collaborating with teammates often means switching between multiple applications just to share code, discuss errors, exchange files, or send voice messages.
-
-**TermChat solves this problem by bringing an entire encrypted collaboration workspace directly into the terminal.**
-
-Built by **Team RAEV**, TermChat is a cross-platform communication and productivity application inspired by modern collaboration platforms such as Slack and Linear.
-
-It transforms the command-line environment into a unified workspace where users can communicate, collaborate, share code, exchange files, and manage development workflows without constantly switching applications.
-
-### Why TermChat?
-
-- **Privacy First:** End-to-end encrypted group communication and private messaging.
-- **Developer Focused:** Share code, Git diffs, terminal output, and debugging information.
-- **Voice Communication:** Record, send, and play encrypted voice messages.
-- **Offline Messaging:** Receive queued messages when teammates reconnect.
-- **Cross-Platform:** Works across Windows, Linux, and macOS.
-- **No Account Registration:** Join a workspace using a username and shared team password.
+<p align="center">
+  <img src="assets/images/app-welcome.webp" alt="TermChat main screen with channels, teammates and the input bar" width="92%" />
+</p>
 
 ---
 
-## ✨ Key Features
+## 💡 Why TermChat
 
-### 🔐 1. End-to-End Encryption
+Developers keep jumping between a terminal, a browser, a chat app, an editor and a file manager just to work with a team. TermChat puts the team conversation where the work already happens.
 
-Security is at the core of TermChat.
+| Today | With TermChat |
+|---|---|
+| Messages sit on a company's server | Messages are encrypted on your device before they leave it |
+| Everyone needs an account to join | Join with an invite code or server address. **Zero accounts** |
+| Code, files and chat live in different apps | Chat, code, files, voice and Git in one terminal window |
+| Needs internet for everything | Run it on your local network with `--lan` |
 
-- Group messages use Scrypt-based key derivation and ChaCha20-Poly1305 authenticated encryption.
-- Private messages use X25519 key exchange with ChaCha20-Poly1305.
-- HKDF-based key derivation.
-- CA-verified WebSocket Secure (WSS) connections.
-- TOFU-based TLS fingerprint pinning for LAN connections.
-- The relay server handles encrypted payloads without requiring access to message plaintext or client encryption keys.
-
-### 💬 2. Real-Time Messaging & Offline Delivery
-
-- Real-time group communication.
-- Private messaging using `@username`.
-- Offline message queuing and delivery.
-- Multiple channels such as `#general`, `#bugs`, `#deploy`, and `#random`.
-- Message pinning and reactions.
-- Indexed local chat history with SQLite.
-- Full-text search across conversations.
-
-### 🎙️ 3. Voice Messages
-
-Communicate beyond text with an integrated voice messaging system.
-
-- Record and send encrypted voice notes.
-- Live animated audio waveform.
-- Pause and resume recording.
-- Seekable audio playback.
-- `-10s` and `+10s` playback controls.
-- Rewind and draggable playback timeline.
-- Cross-platform audio support.
-
-### 👨‍💻 4. Developer Productivity Tools
-
-TermChat is designed specifically for development workflows.
-
-| Feature           | Description                                 |
-| ----------------- | ------------------------------------------- |
-| Inline Code Mode  | Share code in a dedicated code interface    |
-| Diff Viewer       | View syntax-highlighted Git diffs           |
-| Code Copy         | Copy shared code instantly                  |
-| `/git`            | Share Git status, diffs, and recent commits |
-| `/run`            | Execute shell commands and share output     |
-| `/watch`          | Run background tests and build processes    |
-| `/clip`           | Share code directly from the clipboard      |
-| `/ai`             | Ask AI about code and errors                |
-| Traceback Preview | Clickable `file:line` error references      |
-
-### 📁 5. File Sharing & Workspace Management
-
-- Integrated file and folder manager.
-- ZIP folder sharing (up to 2 MB).
-- Export channel conversations to Markdown.
-- Local history persistence.
-- Auto-deleting secret messages.
-
-### 🛡️ 6. Security & Workspace Administration
-
-- Device-key-based username binding.
-- X25519 challenge-response authentication.
-- Three-attempt password verification.
-- Room locking and unlocking.
-- User approval and access management.
-- User kicking and banning.
-- Host-controlled workspace permissions.
-
-### 🔔 7. Desktop Notifications
-
-Stay updated even when TermChat is not the active window.
-
-- Native Linux desktop notifications.
-- macOS notifications using AppleScript.
-- Windows notification support.
-- Optional background notification mode.
+Built by **Team RAEV**.
 
 ---
 
-## 🧰 Technology Stack
+## 📸 Screenshots
 
-| Category           | Technologies                            |
-| ------------------ | --------------------------------------- |
-| Language           | Python 3.10+                            |
-| Terminal Interface | Textual                                 |
-| Communication      | WebSockets                              |
-| Encryption         | ChaCha20-Poly1305, X25519, Scrypt, HKDF |
-| Database           | SQLite                                  |
-| Audio              | Platform-native audio tools             |
-| Networking         | TLS, WSS                                |
-| Deployment         | Docker, Render                          |
-| Internet Tunneling | Cloudflared, SSH                        |
-| AI Integration     | OpenAI API, Gemini API, Ollama          |
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/images/app-join.webp" alt="Join screen" /><br />
+      <sub><b>1. Join a workspace.</b> Invite code or server address, display name and team password. No account needed.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/images/app-welcome.webp" alt="Welcome screen" /><br />
+      <sub><b>2. Your first screen.</b> Channels, teammates, encryption details and shortcuts at a glance.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/images/app-code.webp" alt="Code snippet in #bugs" /><br />
+      <sub><b>3. Share code.</b> Syntax-highlighted snippets with line numbers and a Copy action.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/images/app-reply.webp" alt="Reply and private message" /><br />
+      <sub><b>4. Reply and private messages.</b> Quoted replies, PRIVATE tags and a NEW marker for unread messages.</sub>
+    </td>
+  </tr>
+</table>
 
----
-
-## 📁 Project Structure
-
-```text
-cli-manager/
-│
-├── assets/
-│   └── icons/
-│       ├── logo.svg
-│       └── icons.json
-│
-├── termchat.py
-├── ui_client.py
-├── server.py
-├── crypto.py
-├── db.py
-├── voice.py
-├── notify.py
-├── invite.py
-├── tunnel.py
-│
-├── Dockerfile
-├── render.yaml
-├── requirements.txt
-└── README.md
-```
-
-| File           | Responsibility                                     |
-| -------------- | -------------------------------------------------- |
-| `termchat.py`  | Main launcher, authentication, and host modes      |
-| `ui_client.py` | Terminal interface, messaging, voice, and commands |
-| `server.py`    | WebSocket relay and server-side authentication     |
-| `crypto.py`    | Encryption, key exchange, and TLS configuration    |
-| `db.py`        | SQLite persistence and history search              |
-| `voice.py`     | Audio recording and playback                       |
-| `notify.py`    | Cross-platform desktop notifications               |
-| `invite.py`    | LAN invitation code generation                     |
-| `tunnel.py`    | Internet tunneling and remote connectivity         |
+<p align="center">
+  <a href="https://cli-showcase.netlify.app/"><strong>▶ Open the interactive showcase</strong></a>
+</p>
 
 ---
 
-## ⚙️ Installation & Setup
+## 🚀 Features
 
-### Prerequisites
+### 🔐 Secure communication
 
-- Python 3.10 or later
-- Git
-- Internet connection for remote workspaces
+- End-to-end encrypted group and private messaging
+- ChaCha20-Poly1305 authenticated encryption
+- X25519 key exchange
+- Scrypt and HKDF key derivation
+- TLS-protected WebSocket (WSS) connections
+- TLS fingerprint pinning for LAN connections
 
-### 1. Clone the Repository
+### 💬 Real-time messaging
+
+- Group conversations in multiple channels
+- Private messages with `@username`
+- Offline message queuing and delivery
+- Reactions and message pinning
+- Local chat history in SQLite, with full-text search
+
+### 🎙️ Voice messages
+
+- Record and send voice notes with an animated waveform
+- Pause and resume while recording
+- Seekable playback with rewind, fast-forward and a draggable timeline
+- Works on Windows, Linux and macOS
+
+### 🧑‍💻 Developer workspace
+
+| Tool | What it does |
+|---|---|
+| **Inline code mode** | Share code in a dedicated editor with syntax highlighting |
+| **Diff viewer** | View syntax-highlighted Git diffs |
+| **Git integration** | Share status, changes and commits |
+| **Command runner** | Run a command and share its output |
+| **Background watcher** | Monitor tests and builds |
+| **Clipboard sharing** | Send clipboard content in one command |
+| **AI assistant** | Ask about code and errors |
+| **Traceback preview** | Jump through clickable `file:line` references |
+
+### 📁 File management
+
+- Integrated file manager and folder manager
+- ZIP folder sharing (up to 2 MB)
+- Markdown conversation export
+- Auto-deleting secret messages
+
+### 🛡️ Workspace administration
+
+- Device-key-based username binding
+- X25519 challenge-response authentication
+- Password-protected workspace access
+- Room locking and unlocking
+- User approval, kicking and banning
+- Host-controlled permissions
+
+### 🔔 Desktop notifications
+
+- Linux, macOS and Windows notifications
+- Optional background notification mode
+
+### 🎨 Interface
+
+- Command palette (`Ctrl+P`) for every action
+- 7 developer themes (`Ctrl+T`)
+- Keyboard-first design with mouse support
+
+---
+
+## ⚡ Quick start
+
+**You need:** Python 3.10 or newer and Git.
 
 ```bash
+# 1. Clone
 git clone https://github.com/rampandey8076/cli-manager.git
-
 cd cli-manager
-```
 
-### 2. Create a Virtual Environment
-
-```bash
+# 2. Create a virtual environment
 python -m venv venv
 ```
 
 Activate it:
 
-**Windows (PowerShell)**
-
-```powershell
-.\venv\Scripts\Activate.ps1
-```
-
-**Linux / macOS**
+| macOS / Linux | Windows PowerShell |
+|---|---|
+| `source venv/bin/activate` | `.\venv\Scripts\Activate.ps1` |
 
 ```bash
-source venv/bin/activate
-```
-
-### 3. Install Dependencies
-
-```bash
+# 3. Install dependencies
 pip install -r requirements.txt
-```
 
-### 4. Launch TermChat
-
-```bash
+# 4. Launch
 python termchat.py
 ```
 
-### 5. Join a Workspace
+**Join a workspace**
 
-On the Join Workspace screen:
-
-1. Enter your server address (`wss://...`, invite code, or `localhost`).
-2. Choose your username.
+1. Enter the server address, invite code or `localhost` address.
+2. Choose a display name.
 3. Enter the shared team password.
-4. Complete password verification (up to three attempts).
-5. Start collaborating!
+4. Complete authentication and start chatting.
 
-### 6. Optional: Background Notifications
-
-```bash
-python termchat.py --notify
-```
+> **Tip:** run `python termchat.py --notify` to get desktop notifications while TermChat is in the background.
 
 ---
 
-## 🌐 Hosting Your Own Server
+## 🌍 Host your own server
 
-You can host your own TermChat relay server.
+You can run your own relay server.
 
-**Public Internet + LAN Hosting**
+| Mode | Command | Use it when |
+|---|---|---|
+| Public internet and LAN | `python termchat.py server` | Your team is in different places |
+| LAN only | `python termchat.py server --lan` | Everyone is on the same Wi-Fi |
+| Cloud | Docker or [Render](https://render.com) (`render.yaml` included) | You want the relay online all the time |
 
-```bash
-python termchat.py server
-```
+**Admin access**
 
-**LAN-Only Hosting**
-
-```bash
-python termchat.py server --lan
-```
-
-For administrative access, configure the server environment variable:
+Set the key on the server:
 
 ```bash
-TERMCHAT_ADMIN_KEY=your_secret_key
+export TERMCHAT_ADMIN_KEY=your_secret_key
 ```
 
 Then authenticate inside the workspace:
@@ -286,98 +218,203 @@ Then authenticate inside the workspace:
 /admin your_secret_key
 ```
 
----
-
-## ⌨️ Keyboard Shortcuts
-
-| Shortcut   | Action                              |
-| ---------- | ----------------------------------- |
-| `Ctrl + K` | Search saved chat history           |
-| `Ctrl + R` | Record and send voice messages      |
-| `Ctrl + F` | Open file and folder manager        |
-| `Ctrl + T` | Open theme picker                   |
-| `Ctrl + B` | Toggle sidebar                      |
-| `Ctrl + L` | Clear local chat view               |
-| `F1`       | About and keyboard shortcuts        |
-| `F2`       | Verify X25519 key fingerprints      |
-| `Tab`      | Autocomplete commands and usernames |
-
-## 🖥️ Developer Slash Commands
-
-| Command                | Description                      |
-| ---------------------- | -------------------------------- |
-| `@username message`    | Send a private encrypted message |
-| `/room <name>`         | Switch or create a channel       |
-| `/pin`                 | Pin or unpin the latest message  |
-| `/git`                 | Share Git information            |
-| `/git diff`            | Share Git changes                |
-| `/git log`             | Share recent commits             |
-| `/run <cmd>`           | Execute and share command output |
-| `/watch <cmd>`         | Monitor tests and builds         |
-| `/ai <question>`       | Ask AI about code or errors      |
-| `/secret <sec> <text>` | Send an auto-deleting secret     |
-| `/clip`                | Paste from the system clipboard  |
-| `/export`              | Export channel history           |
-| `/bug`                 | Generate a bug-report template   |
-| `/pr`                  | Generate a pull-request template |
-| `/standup`             | Generate a standup template      |
-| `/note`                | Generate a study-note template   |
+> ⚠️ **Never commit** admin keys, passwords, API keys or private key material to Git.
 
 ---
 
-## 🔒 Security Architecture
+## ⌨️ Keyboard shortcuts
 
-TermChat follows a security-first communication architecture.
+| Shortcut | Action |
+|---|---|
+| <kbd>Ctrl</kbd> + <kbd>P</kbd> | Command palette |
+| <kbd>Ctrl</kbd> + <kbd>K</kbd> | Search saved chat history |
+| <kbd>Ctrl</kbd> + <kbd>R</kbd> | Record and send a voice message |
+| <kbd>Ctrl</kbd> + <kbd>F</kbd> | Open the file manager |
+| <kbd>Ctrl</kbd> + <kbd>T</kbd> | Open the theme picker |
+| <kbd>Ctrl</kbd> + <kbd>B</kbd> | Toggle the sidebar |
+| <kbd>Ctrl</kbd> + <kbd>L</kbd> | Clear the local chat view |
+| <kbd>F1</kbd> | About and keyboard shortcuts |
+| <kbd>F2</kbd> | Verify X25519 fingerprints |
+| <kbd>Tab</kbd> | Autocomplete commands and usernames |
 
-```text
-        USER A                         USER B
-           │                              ▲
-           ▼                              │
-    ┌──────────────┐              ┌──────────────┐
-    │ Encryption   │              │ Decryption   │
-    │ Client Side  │              │ Client Side  │
-    └──────┬───────┘              └──────▲───────┘
-           │                              │
-           ▼                              │
-    ┌──────────────────────────────────────────┐
-    │             RELAY SERVER                 │
-    │                                          │
-    │       Encrypted Payload Only             │
-    │                                          │
-    │       SQLite Message Persistence         │
-    └──────────────────────────────────────────┘
+## 💻 Commands
+
+| Command | Description |
+|---|---|
+| `@username message` | Send a private message |
+| `/room <name>` | Switch to or create a channel |
+| `/pin` | Pin or unpin the latest message |
+| `/git` | Share Git information |
+| `/run <cmd>` | Run a command and share the output |
+| `/watch <cmd>` | Monitor tests and builds |
+| `/ai <question>` | Ask the AI assistant about code or errors |
+| `/secret <sec> <text>` | Send an auto-deleting secret |
+| `/clip` | Share clipboard content |
+| `/export` | Export channel history |
+
+<details>
+<summary><b>More commands</b></summary>
+
+| Command | Description |
+|---|---|
+| `/git diff` | Share Git changes |
+| `/git log` | Share recent commits |
+| `/bug` | Generate a bug report |
+| `/pr` | Generate a pull-request template |
+| `/standup` | Generate a standup template |
+| `/note` | Generate a study-note template |
+| `/admin <key>` | Authenticate as server admin |
+
+</details>
+
+---
+
+## 🏗️ How it works
+
+TermChat uses a client-server design. The relay server routes and stores **encrypted payloads**, and each client encrypts and decrypts locally.
+
+```mermaid
+sequenceDiagram
+    participant A as Client A
+    participant R as Relay server
+    participant B as Client B
+    A->>A: 1. Write and encrypt the message
+    A->>R: 2. Send encrypted payload (WSS / TLS)
+    R->>R: 3. Route it and queue it if B is offline
+    R->>B: 4. Deliver encrypted payload (WSS / TLS)
+    B->>B: 5. Decrypt locally
 ```
 
-**Core Security Principles**
+| Part | Responsibility |
+|---|---|
+| **Client** | Terminal UI, messaging, voice, files, encryption, decryption and local history |
+| **Relay server** | WebSocket communication, authentication, message routing, offline queue and SQLite persistence |
 
-- Client-side encryption and decryption.
-- Authenticated encryption using ChaCha20-Poly1305.
-- X25519-based private key exchange.
-- Device identity verification.
-- Password-protected workspace access.
-- TLS-protected network communication.
+> The security guarantees depend on the key management, authentication and message-handling protocols as implemented.
 
-*Security note: End-to-end encryption protects message contents under the implemented key-management assumptions. It does not automatically guarantee metadata privacy or protection against compromised client devices.*
+---
+
+## 🧰 Technology stack
+
+| Category | Technology |
+|---|---|
+| Language | Python 3.10+ |
+| Terminal UI | Textual |
+| Communication | WebSockets |
+| Encryption | ChaCha20-Poly1305 |
+| Key exchange | X25519 |
+| Key derivation | Scrypt, HKDF |
+| Database | SQLite |
+| Network security | TLS, WSS |
+| Deployment | Docker, Render |
+| Tunneling | Cloudflared, SSH |
+| AI integration | OpenAI API, Gemini API, Ollama |
+
+---
+
+## 📁 Project structure
+
+<details>
+<summary><b>Show the file tree</b></summary>
+
+```text
+cli-manager/
+├── assets/
+│   ├── icons/            # SVG icons and icons.json
+│   └── images/           # Screenshots and wallpapers
+├── website/              # Showcase website
+├── termchat.py           # Launcher, authentication and host modes
+├── ui_client.py          # Terminal interface, messaging, voice and commands
+├── server.py             # WebSocket relay and server-side authentication
+├── crypto.py             # Encryption, key exchange and TLS configuration
+├── db.py                 # SQLite persistence and history search
+├── voice.py              # Audio recording and playback
+├── notify.py             # Desktop notifications
+├── invite.py             # LAN invitation generation
+├── tunnel.py             # Remote connectivity and tunneling
+├── Dockerfile
+├── render.yaml
+├── requirements.txt
+└── README.md
+```
+
+</details>
+
+| Module | Responsibility |
+|---|---|
+| `termchat.py` | Main launcher, authentication and host modes |
+| `ui_client.py` | Terminal interface, messaging, voice and commands |
+| `server.py` | WebSocket relay and server-side authentication |
+| `crypto.py` | Encryption, key exchange and TLS configuration |
+| `db.py` | SQLite persistence and history search |
+| `voice.py` | Audio recording and playback |
+| `notify.py` | Desktop notifications |
+| `invite.py` | LAN invitation generation |
+| `tunnel.py` | Remote connectivity and tunneling |
+
+---
+
+## 🔐 Security
+
+**Technologies used**
+
+- ChaCha20-Poly1305 authenticated encryption
+- X25519 key exchange
+- Scrypt password-based key derivation and HKDF
+- TLS-protected WebSocket connections
+- Device identity verification and TLS fingerprint pinning
+
+**Things any end-to-end system has to get right**
+
+- Secure key generation and storage
+- Authentication and authorization
+- Protection against replay attacks
+- Nonce management
+- Key rotation and revocation
+- Handling of offline messages
+- Metadata exposure
+- Compromise of a user's own device
+
+> **Note:** Using strong algorithms does not by itself mean an implementation has been independently audited or is safe from every attack. A security audit and protocol documentation are on the roadmap.
+
+---
+
+## 🗺️ Roadmap
+
+- [ ] More terminal themes and customization
+- [ ] Richer code syntax highlighting
+- [ ] Better file-sharing experience
+- [ ] Improved message search and filtering
+- [ ] Expanded AI integrations
+- [ ] Better voice communication
+- [ ] Automated testing and CI/CD
+- [ ] Security audit and protocol documentation
+- [ ] More detailed installation guides
 
 ---
 
 ## 👥 Team RAEV
 
-Built with collaboration, creativity, and a passion for solving real-world problems.
+Built with collaboration, creativity and a passion for solving real-world problems.
 
-| Team Member | Contribution |
-| ----------- | ------------ |
-| Ram         | Team RAEV    |
-| Aradhya     | Team RAEV    |
-| Ekta        | Team RAEV    |
-| Vedika      | Team RAEV    |
+| Ram | Aaradhya | Ekta | Vedika |
+|:---:|:---:|:---:|:---:|
 
 ---
 
-## 🌟 Explore & Connect
+## ❤️ Acknowledgements
 
-\<p align="center">   \<strong>One Terminal. One Workspace. Secure Collaboration.\</strong> \</p>
+Thanks to the open-source community and the developers behind the tools that make terminal workflows so powerful.
 
-\<p align="center">   \<a href="[https://cli-showcase.netlify.app/](https://cli-showcase.netlify.app/)">🌐 Live Project Showcase\</a>   \&nbsp; · \&nbsp;   \<a href="[https://github.com/rampandey8076/cli-manager](https://github.com/rampandey8076/cli-manager)">💻 GitHub Repository\</a> \</p>
+---
 
-\<p align="center">   Made with ❤️ by \<strong>Team RAEV\</strong> \</p>
+<p align="center">
+  <strong>One terminal. One workspace. Secure collaboration.</strong>
+</p>
+
+<p align="center">
+  <a href="https://cli-showcase.netlify.app/"><img src="https://img.shields.io/badge/Explore-Live%20Showcase-6366f1?style=for-the-badge&logo=netlify" alt="Live Showcase" /></a>
+  <a href="https://github.com/rampandey8076/cli-manager"><img src="https://img.shields.io/badge/Star-GitHub%20Repository-181717?style=for-the-badge&logo=github" alt="Star on GitHub" /></a>
+</p>
+
+<p align="center">Made with ❤️ by <strong>Team RAEV</strong></p>
