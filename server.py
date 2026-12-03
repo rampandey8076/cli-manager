@@ -61,11 +61,21 @@ def _default_salt() -> str:
     return hashlib.sha256(f"termchat-salt-v2:{DATA_FILE.name}".encode()).hexdigest()[:32]
 
 
+def _default_pw_tag() -> str:
+    pw = os.environ.get("TERMCHAT_TEAM_PASSWORD", "")
+    if not pw:
+        return ""
+    from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+    salt = _default_salt()
+    gkey = Scrypt(salt=f"termchat-team-v2:{salt}".encode(), length=32, n=2**14, r=8, p=1).derive(pw.encode())
+    return hashlib.sha256(b"termchat-pw-verify-v1" + gkey).hexdigest()[:32]
+
+
 REACTIONS = {}    # str(mid) -> {emoji: [names]}   (only for messages still in HISTORY)
 PINS = set()      # pinned message IDs
 BANNED = set()
 APPROVED = {u.strip().lower() for u in os.environ.get("TERMCHAT_ALLOWED_USERS", "").split(",") if u.strip()}
-STATE = {"next": 1, "pw_tag": "", "salt": _default_salt(), "locked": os.environ.get("TERMCHAT_INVITE_ONLY") == "1"}
+STATE = {"next": 1, "pw_tag": _default_pw_tag(), "salt": _default_salt(), "locked": os.environ.get("TERMCHAT_INVITE_ONLY") == "1"}
 PUBLIC_URL = {"url": None}
 ADMIN_KEY = os.environ.get("TERMCHAT_ADMIN_KEY", "")
 ACCESS_TOKEN = os.environ.get("TERMCHAT_ACCESS_TOKEN", "")
