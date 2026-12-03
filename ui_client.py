@@ -1358,6 +1358,113 @@ class SearchScreen(ModalScreen):
         self.dismiss(None)
 
 
+class PaletteActionButton(Button):
+    """Command palette action row."""
+
+    def __init__(self, label, op: str, **kwargs):
+        super().__init__(label, **kwargs)
+        self.op = op
+
+
+class CommandPaletteScreen(ModalScreen):
+    """Modern Ctrl+P Command Palette to quickly launch any TermChat action."""
+
+    BINDINGS = [Binding("escape", "cancel", "Close")]
+    CSS = """
+    CommandPaletteScreen { align: center middle; background: black 65%; }
+    #pal-card { width: 68; max-width: 96%; height: 24; max-height: 90%; background: $tc-panel;
+                border: round $tc-accent; padding: 1 2; }
+    #pal-title { height: 1; margin-bottom: 1; }
+    #pal-input { background: $tc-bg; border: round $tc-edge; color: $tc-text; margin-bottom: 1; }
+    #pal-input:focus { border: round $tc-accent; }
+    #pal-list { height: 1fr; background: $tc-bg; border: round $tc-edge; padding: 0 1;
+                scrollbar-background: $tc-bg; scrollbar-color: $tc-edge;
+                scrollbar-color-hover: $tc-accent; scrollbar-size-vertical: 1; }
+    .pal-item { width: 1fr; height: 1; padding: 0 1; background: transparent;
+                color: $tc-text; border: none; content-align: left middle; }
+    .pal-item:hover, .pal-item:focus { background: $tc-accent 22%; color: $tc-accent; text-style: bold; }
+    """
+
+    ACTIONS = [
+        ("search", "Search message history", "Ctrl+K"),
+        ("theme", "Switch color theme", "Ctrl+T"),
+        ("files", "Send file or folder", "Ctrl+F"),
+        ("paste", "Paste multi-line code snippet", "</>"),
+        ("git", "Share live git status", "/git"),
+        ("invite", "Show invite code / URL", "/invite"),
+        ("keys", "Verify security key fingerprints", "F2"),
+        ("voice", "Record or send voice message", "Ctrl+R"),
+        ("sidebar", "Toggle channels & DM sidebar", "Ctrl+B"),
+        ("who", "Show online & offline teammates", "/who"),
+        ("clear", "Clear local chat screen", "Ctrl+L"),
+        ("about", "Help & keyboard shortcuts", "F1"),
+    ]
+
+    def __init__(self):
+        super().__init__()
+        self.first_op: str | None = "search"
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="pal-card"):
+            yield Static(Text.assemble(("⌘ Command Palette", f"bold {T['accent']}"),
+                                       ("   ↑↓ select · Enter run · Esc close", T["faint"])), id="pal-title")
+            yield Input(placeholder="Type a command or action...", id="pal-input")
+            yield VerticalScroll(id="pal-list")
+
+    async def on_mount(self):
+        self.query_one("#pal-input", Input).focus()
+        await self._refresh_list("")
+
+    async def _refresh_list(self, query: str):
+        q = query.strip().lower()
+        lst = self.query_one("#pal-list", VerticalScroll)
+        await lst.remove_children()
+        matches = [(op, desc, key) for op, desc, key in self.ACTIONS
+                   if not q or q in op or q in desc.lower() or q in key.lower()]
+        self.first_op = matches[0][0] if matches else None
+        if not matches:
+            await lst.mount(Static(Text("No matching commands.", style=f"italic {T['faint']}")))
+            return
+        for op, desc, key in matches:
+            lbl = Text.assemble((f"{desc:<44}", T["text"]), (f"{key:>12}", T["accent"]))
+            await lst.mount(PaletteActionButton(lbl, op, compact=True, flat=True, classes="pal-item"))
+
+    async def on_input_changed(self, event: Input.Changed):
+        if event.input.id == "pal-input":
+            await self._refresh_list(event.value)
+
+    def on_input_submitted(self, event: Input.Submitted):
+        if event.input.id == "pal-input" and self.first_op:
+            self.dismiss(self.first_op)
+
+    def on_button_pressed(self, event: Button.Pressed):
+        if isinstance(event.button, PaletteActionButton):
+            self.dismiss(event.button.op)
+
+    def on_key(self, event):
+        if event.key not in ("up", "down"):
+            return
+        items = list(self.query(".pal-item"))
+        if not items:
+            return
+        inp = self.query_one("#pal-input", Input)
+        if self.focused is inp and event.key == "down":
+            items[0].focus()
+            event.stop()
+            event.prevent_default()
+        elif isinstance(self.focused, PaletteActionButton) and self.focused in items:
+            idx = items.index(self.focused)
+            if event.key == "up":
+                (inp if idx == 0 else items[idx - 1]).focus()
+            elif idx < len(items) - 1:
+                items[idx + 1].focus()
+            event.stop()
+            event.prevent_default()
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
 class AttachMenuScreen(ModalScreen):
     """Compact attach menu matching the + Attach mockup."""
 
@@ -1692,13 +1799,16 @@ CSS = """
 Screen { background: $tc-bg; layers: base overlay; }
 #root { layer: base; height: 100%; }
 
-#topbar { dock: top; height: 3; background: $tc-bg; border-bottom: solid $tc-edge; padding: 0 2; align-vertical: middle; }
+#topbar { dock: top; height: 3; background: $tc-panel; border-bottom: solid $tc-edge; padding: 0 2; align-vertical: middle; }
 #brand { width: 1fr; height: 1; overflow: hidden; }
 .pill { height: 1; width: auto; padding: 0 1; margin-left: 1; text-style: bold; }
-.pill.ok { background: $tc-green 16%; color: $tc-green; }
-.pill.bad { background: $tc-red 20%; color: $tc-red; }
+.pill.ok { background: $tc-green 18%; color: $tc-green; }
+.pill.bad { background: $tc-red 22%; color: $tc-red; }
 .pill.warn { background: $tc-amber 18%; color: $tc-amber; }
-.pill.info { background: $tc-panel; color: $tc-muted; }
+.pill.info { background: $tc-bg; color: $tc-muted; }
+.pill-btn { min-width: 10; width: auto; height: 1; padding: 0 1; margin-left: 1;
+            background: $tc-bg; color: $tc-accent; border: none; text-style: bold; }
+.pill-btn:hover { background: $tc-accent 22%; color: $tc-accent; }
 
 #body { height: 1fr; padding: 0; }
 #side { width: 30; background: $tc-panel; border-right: solid $tc-edge; padding: 1 1 0 1; }
@@ -1709,8 +1819,8 @@ Screen { background: $tc-bg; layers: base overlay; }
 #channels { height: auto; margin-bottom: 1; }
 .room-btn { min-width: 0; width: 1fr; height: 1; padding: 0 1; margin-bottom: 0;
             background: transparent; color: $tc-muted; border: none; content-align: left middle; }
-.room-btn:hover { background: $tc-accent 15%; color: $tc-accent; }
-.room-btn.active { background: $tc-green 22%; color: $tc-green; text-style: bold; }
+.room-btn:hover { background: $tc-accent 14%; color: $tc-accent; }
+.room-btn.active { background: $tc-green 16%; border-left: thick $tc-green; color: $tc-green; text-style: bold; }
 #side-bottom { height: auto; padding: 1 1; border-top: solid $tc-edge; background: $tc-panel; }
 #side-btns { height: 3; margin-bottom: 1; }
 .side-act { min-width: 8; width: auto; height: 3; padding: 0 1; margin-right: 1;
@@ -1719,9 +1829,9 @@ Screen { background: $tc-bg; layers: base overlay; }
 #side-footer { height: auto; padding: 0; background: transparent; text-align: left; }
 #chan-bar { height: 2; background: $tc-bg; border-bottom: solid $tc-edge; padding: 0 2; align-vertical: middle; }
 #chan-info { width: 1fr; height: 1; overflow: hidden; }
-#btn-chan-search { min-width: 14; width: auto; height: 1; padding: 0 1; background: transparent;
-                   color: $tc-accent; border: none; }
-#btn-chan-search:hover { background: $tc-accent 18%; text-style: bold; }
+.chan-act { min-width: 12; width: auto; height: 1; padding: 0 2; margin-left: 1; background: $tc-panel;
+            color: $tc-accent; border: none; }
+.chan-act:hover { background: $tc-accent 22%; text-style: bold; }
 #pin-bar { display: none; height: 2; background: $tc-amber 12%; border-left: thick $tc-amber;
            border-bottom: solid $tc-edge; padding: 0 2; align-vertical: middle; }
 #pin-bar.show { display: block; }
@@ -1755,10 +1865,11 @@ Screen { background: $tc-bg; layers: base overlay; }
 .row.right { align-horizontal: left; }
 .row.center { align-horizontal: center; }
 
-.b { width: 1fr; max-width: 100%; height: auto; padding: 0 1; margin-bottom: 1; color: $tc-text; }
+.b { width: 1fr; max-width: 100%; height: auto; padding: 0 2; margin-bottom: 1; color: $tc-text; }
+.b:hover { background: $tc-panel 40%; }
 .b.has-code { width: 1fr; }
 .b.theirs { background: transparent; border: none; }
-.b.mine { background: transparent; border: none; }
+.b.mine { background: $tc-accent 5%; border-left: thick $tc-accent 40%; }
 .b.private.theirs { background: $tc-violet 10%; border-left: thick $tc-violet; padding: 0 2; }
 .b.private.mine { background: $tc-violet 14%; border-left: thick $tc-violet; padding: 0 2; }
 .b.mention { background: $tc-amber 10%; border-left: thick $tc-amber; padding: 0 2; }
@@ -1784,7 +1895,7 @@ Screen { background: $tc-bg; layers: base overlay; }
 .react-pill { min-width: 5; width: auto; height: 1; padding: 0 1; margin-right: 1;
               background: $tc-panel; color: $tc-text; border: none; }
 .react-pill:hover { background: $tc-accent 25%; color: $tc-accent; }
-.react-pill.mine { background: $tc-code; color: $tc-accent; text-style: bold; }
+.react-pill.mine { background: $tc-accent 20%; color: $tc-accent; text-style: bold; }
 
 #typing { height: 1; padding: 0 3; background: $tc-bg; }
 #jump-bar { display: none; height: 1; padding: 0 3; background: $tc-bg; align-horizontal: right; }
@@ -1792,7 +1903,7 @@ Screen { background: $tc-bg; layers: base overlay; }
 #btn-jump-bottom { min-width: 18; width: auto; height: 1; padding: 0 2; border: none;
                    background: $tc-accent 22%; color: $tc-accent; text-style: bold; }
 #btn-jump-bottom:hover { background: $tc-accent; color: $tc-bg; }
-#composer-wrap { height: auto; background: $tc-bg; border-top: solid $tc-edge; padding: 0 2; }
+#composer-wrap { height: auto; background: $tc-panel 40%; border-top: solid $tc-edge; padding: 0 2 1 2; }
 #mode-row { height: 1; padding: 0 1; align-vertical: middle; }
 #mode { width: 1fr; height: 1; overflow: hidden; }
 #draft-status { width: auto; height: 1; color: $tc-faint; }
@@ -2087,6 +2198,7 @@ class ChatApp(App):
         Binding("ctrl+f", "open_files", "Files"),
         Binding("ctrl+b", "toggle_sidebar", "Channels"),
         Binding("ctrl+r", "toggle_voice", "Voice"),
+        Binding("ctrl+p", "palette", "Palette", priority=True),
         Binding("ctrl+l", "clear", "Clear"),
         Binding("escape", "cancel_reply", "Cancel reply", show=False),
         Binding("tab", "complete", "Autocomplete", show=False, priority=True),
@@ -2305,6 +2417,8 @@ class ChatApp(App):
                 yield Static("", id="p-conn", classes="pill info")
                 yield Static("", id="p-lock", classes="pill info")
                 yield Static("", id="p-online", classes="pill info")
+                yield Button(f"{ICONS['theme']} midnight", id="p-theme", compact=True, flat=True, classes="pill-btn",
+                             tooltip="Switch theme (Ctrl+T)")
             with Horizontal(id="body"):
                 with Vertical(id="side"):
                     with VerticalScroll(id="side-scroll"):
@@ -2323,7 +2437,8 @@ class ChatApp(App):
                 with Vertical(id="main"):
                     with Horizontal(id="chan-bar"):
                         yield Static(id="chan-info")
-                        yield Button("Ctrl+K Search", id="btn-chan-search", compact=True, flat=True)
+                        yield Button(f"{ICONS['search']} Search ^K", id="btn-chan-search", compact=True, flat=True, classes="chan-act")
+                        yield Button("⌘ Actions ^P", id="btn-chan-palette", compact=True, flat=True, classes="chan-act")
                     with Horizontal(id="pin-bar"):
                         yield Static("", id="pin-text")
                         yield Button("p View", id="btn-pin-jump", compact=True, flat=True)
@@ -2672,6 +2787,10 @@ class ChatApp(App):
             self.set_pill("#p-lock", "◆ GROUP ENCRYPTED", "ok")
         else:
             self.set_pill("#p-lock", "▲ UNENCRYPTED", "warn")
+        try:
+            self.query_one("#p-theme", Button).label = f"{ICONS['theme']} {self.theme_name}"
+        except NoMatches:
+            pass
 
     def render_people(self):
         t = Text()
@@ -2780,9 +2899,15 @@ class ChatApp(App):
                 t.append("everyone in this channel · not encrypted (no team password)", style=T["amber"])
         self.w_mode.update(t)
         try:
-            self.query_one("#draft-status", Static).update(
-                Text("Draft saved locally", style=T["faint"]) if value else ""
-            )
+            ds = self.query_one("#draft-status", Static)
+            if not value:
+                ds.update("")
+            elif len(value) > 400:
+                b_len = len(value.encode("utf-8"))
+                col = T["red"] if b_len > MAX_TEXT_BYTES else T["amber"]
+                ds.update(Text.assemble((f"{b_len}/{MAX_TEXT_BYTES} B  ", col), ("Draft saved", T["faint"])))
+            else:
+                ds.update(Text("Draft saved locally", style=T["faint"]))
         except NoMatches:
             pass
 
@@ -3131,17 +3256,18 @@ class ChatApp(App):
         elif k == "welcome":
             t = Text()
             t.append(logo_text())
-            t.append(f"\nWelcome, {self.username}\n", style=f"bold {T['accent']}")
-            t.append("End-to-End Encrypted Developer Terminal Workspace\n", style=f"bold {T['text']}")
-            t.append("ChaCha20-Poly1305 · X25519 · SQLite Search · Voice · Code & Git\n\n", style=T["green"])
-            for a, b in [("hello team", "message everyone"), ("@name hi", "private message (or click a name)"),
-                         ("/git [diff|log]", "share live git status, diff, or commits"),
-                         (f"{ICONS['react']} / {ICONS['reply']} / 📋", "react, reply, or copy code in 1 click"),
-                         (f"{ICONS['attach']} or Ctrl+F", "send file or folder"),
-                         (f"{ICONS['mic']} or Ctrl+R", "record & send voice message"),
-                         (f"{ICONS['emoji']} / Ctrl+K", "WhatsApp emoji picker / search history")]:
-                pad = " " * max(1, 20 - cell_len(a))
-                t.append(f"  {a}{pad}", style=T["accent"])
+            t.append(f"\nWelcome to #{self.current_room}, {self.username}\n", style=f"bold {T['accent']}")
+            t.append("End-to-End Encrypted Developer Workspace\n", style=f"bold {T['text']}")
+            t.append("ChaCha20-Poly1305 · X25519 · Blind Relay · Zero Accounts\n\n", style=T["green"])
+            for a, b in [("Ctrl+P", "Command Palette (all actions in 1 keystroke)"),
+                         ("Ctrl+K", "Search message history & jump"),
+                         ("Ctrl+T", "Switch between 7 developer themes"),
+                         ("@name hi", "End-to-end encrypted private DM"),
+                         ("/git / </>", "Share live git status or syntax-highlighted code"),
+                         (f"{ICONS['attach']} / Ctrl+F", "Send encrypted files or zipped folders"),
+                         ("Mic / Ctrl+R", "Record encrypted voice note with waveform")]:
+                pad = " " * max(1, 18 - cell_len(a))
+                t.append(f"  {a}{pad}", style=f"bold {T['accent']}")
                 t.append(b + "\n", style=T["muted"])
             t.rstrip()
             self.mount_row(Bubble(t, classes="b welcome"), "center")
@@ -4172,6 +4298,10 @@ class ChatApp(App):
                 self.w_input.focus()
         elif bid == "btn-chan-search":
             self.action_search_chat()
+        elif bid == "btn-chan-palette":
+            self.action_palette()
+        elif bid == "p-theme":
+            self.action_theme_picker()
         elif bid == "btn-side-invite":
             await self.submit_text("/invite")
             if not self.splash_open:
@@ -4681,6 +4811,49 @@ class ChatApp(App):
             SearchScreen(self._searchable_entries(), initial_query, search_fn=self._safe_db_search),
             on_jump,
         )
+
+    def action_palette(self):
+        def on_pick(op):
+            if op == "search":
+                self.action_search_chat()
+                return
+            elif op == "theme":
+                self.action_theme_picker()
+                return
+            elif op == "files":
+                self.action_open_files()
+                return
+            elif op == "paste":
+                if self.joined:
+                    def on_paste(res):
+                        if res:
+                            lang, code = res
+                            self.after_paste(lang, code)
+                        if not self.splash_open:
+                            self.w_input.focus()
+                    self.push_screen(PasteScreen("python"), on_paste)
+                    return
+                self.add_error("Not connected yet")
+            elif op == "git":
+                self.run_worker(self.submit_text("/git"), group="net")
+            elif op == "invite":
+                self.run_worker(self.submit_text("/invite"), group="net")
+            elif op == "keys":
+                self.action_keys()
+            elif op == "voice":
+                self.action_toggle_voice()
+            elif op == "sidebar":
+                self.action_toggle_sidebar()
+            elif op == "who":
+                self.run_worker(self.submit_text("/who"), group="net")
+            elif op == "clear":
+                self.action_clear()
+            elif op == "about":
+                self.action_about()
+                return
+            if not self.splash_open:
+                self.w_input.focus()
+        self.push_screen(CommandPaletteScreen(), on_pick)
 
     def on_resize(self, event):
         self.query_one("#side").display = (not self.sidebar_hidden_by_user) and (event.size.width >= 90)
