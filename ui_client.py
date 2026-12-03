@@ -3416,9 +3416,7 @@ class ChatApp(App):
             elif text == "--- end of history ---":
                 self._syncing_history = False
                 if self._history_enc_total > 0 and self._history_enc_ok == 0:
-                    self.fatal = True
-                    self.exit(return_code=BAD_PASSWORD_EXIT)
-                    return
+                    self.add_error("Could not decrypt history messages (check team password or clear old history with Ctrl+L).")
             if self.was_joined and (text in ("--- recent group messages ---", "--- end of history ---")
                                     or text == f"{self.username} joined"):
                 return
