@@ -5,191 +5,130 @@
 <h1 align="center">TermChat (<code>cli-manager</code>)</h1>
 
 <p align="center">
-  <strong>Private, End-to-End Encrypted Team Chat, Code Sharing &amp; File Transfer — Right Inside Your Terminal.</strong>
+  <strong>End-to-End Encrypted Developer &amp; Student Workspace — Chat, Voice Notes, Code, Diffs &amp; File Sharing Right Inside Your Terminal.</strong>
+</p>
+
+<p align="center">
+  <code>ChaCha20-Poly1305</code> · <code>X25519</code> · <code>SQLite History &amp; Search</code> · <code>Voice Messages</code> · <code>Zero Accounts</code>
 </p>
 
 ---
 
-## <img src="assets/icons/logo.svg" width="20" height="20" alt="About" /> What is TermChat?
+## ✨ Why TermChat?
 
-**TermChat** is a lightweight, terminal-native team messaging application built in Python. It enables developers to chat in real time, send private end-to-end encrypted direct messages (`@user`), share syntax-highlighted code snippets, and transfer files or entire folders—all without leaving the terminal, creating accounts, or trusting a cloud server with plaintext data.
+Developers and students live inside the terminal—yet end up switching to heavy browser or desktop apps just to share a traceback, paste code, send a voice note, or discuss a project.
+
+**TermChat (Team RAEV)** turns your terminal into a fast, Slack/Linear-inspired encrypted workspace that runs on **Linux, macOS, and Windows**:
+
+- **100% End-to-End Encrypted**: Group messages use Scrypt + ChaCha20-Poly1305 with a per-server salt; private `@user` DMs use X25519 key exchange + ChaCha20-Poly1305; transport uses CA-verified `wss://` (with `certifi`) or TOFU-pinned LAN TLS.
+- **Blind Relay + SQLite Persistence**: The server (`termchat_data.db`) only ever sees ciphertext—never keys or plaintext—and delivers missed group messages, voice notes, and offline DMs when teammates reconnect.
+- **Voice Messages with Live Waveform & Scrubbing**: Record encrypted voice notes (`Ctrl+R` / `Mic`) with a live animated waveform, pause/resume from where you left off, `-10s` / `+10s` skip, rewind (`↺`), and a draggable seek bar.
+- **Built for Developers & Students**: Inline Code Mode (`</>`), syntax-highlighted `diff` viewer, 1-click code copy (`📋`), `/git`, `/run`, `/watch`, `/clip`, `/export`, `/ai`, clickable `file:line` traceback previews, and auto-deleting `/secret` messages.
+- **Anti-Impersonation & Host Controls**: 1-device-key-per-username lock (`1 pub = 1 name`), X25519 DH challenge handshake, 3-attempt password gate on join, and host `/lock-room`, `/approve`, `/kick`, `/ban`.
+- **Desktop Notifications + Background Mode**: Native OS notifications (`notify-send`, macOS `osascript`, Windows Balloon/Toast) when you're in another window, plus `python termchat.py --notify` to stay alerted even after quitting the chat UI.
 
 ---
 
-## <img src="assets/icons/folder.svg" width="20" height="20" alt="Project Structure" /> What Is Inside This Project?
+## 📁 Project Structure
 
-Here is a complete overview of every file in the repository so you know exactly how the product is structured:
-
-| File / Folder | What It Does |
+| File / Folder | Purpose |
 | :--- | :--- |
-| **`termchat.py`** | **Main Launcher** — Auto-detects your virtual environment and launches either the client or the server (with optional public tunneling). |
-| **`ui_client.py`** | **TUI Client & Cryptography** — The Textual terminal interface, themes, file/folder picker, code paste modal, and all E2EE logic (Scrypt, X25519, ChaCha20-Poly1305). |
-| **`server.py`** | **Blind Relay Server** — WebSocket server with auto-generated TLS certificates. It only relays and stores encrypted ciphertext (`termchat_data.json`), never plaintext. |
-| **`tunnel.py`** | **Zero-Config Tunneling** — Automatically exposes your local server to the internet (`wss://`) using `cloudflared` or built-in `ssh` (`localhost.run`) with no port forwarding. |
-| **`invite.py`** | **Invite Code Engine** — Encodes local IP + port into short, checksummed Base32 invite codes (e.g., `7K2M-9QXA-4VB`) so teammates can join without typing IPs. |
-| **`client.py`** | **Minimal CLI Client** — Lightweight baseline command-line client. |
-| **`assets/icons/`** | **Custom SVG Icon Pack** — Vector icons used across the project (`logo.svg`, `lock.svg`, `globe.svg`, `code.svg`, `folder.svg`, `react.svg`, `send.svg`, etc.). |
-| **`requirements.txt`** | **Full Dependencies** — Python packages needed to run both the TUI client and the server. |
-| **`requirements-server.txt`** | **Server-Only Dependencies** — Lightweight dependency list for headless cloud deployments. |
-| **`Dockerfile` & `render.yaml`** | **Cloud Deployment** — Ready-to-use Docker container config and 1-click Render Blueprint for 24/7 hosting. |
-| **`SETUP.txt`** | **Setup Reference** — Additional setup notes and environment details. |
+| **`termchat.py`** | Main launcher (`JoinApp` TUI, 3-attempt password verification, `--notify` background mode, and `server` / `public` host modes). |
+| **`ui_client.py`** | Textual TUI workspace (channels, DMs, voice waveform player, Code Mode, WhatsApp-style emoji/reaction pickers, modals, and slash commands). |
+| **`server.py`** | Blind WebSocket relay server with DH challenge auth, `pw_tag` check, anti-name-hopping lock, host moderation, and debounced SQLite writes. |
+| **`crypto.py`** | Cryptographic primitives (`Scrypt`, `X25519`, `HKDF`, `ChaCha20-Poly1305`), `certifi` CA TLS context, and TOFU server fingerprint pinning. |
+| **`db.py`** | Zero-dependency SQLite WAL storage for both server (`ServerDB`) and client (`ClientDB` with indexed full-text search). |
+| **`voice.py`** | Cross-platform zero-pip-dependency audio recording & seekable playback (`pw-record`/`parecord`/`ffmpeg` on Linux, `sox`/`ffmpeg` on macOS, built-in `winmm.dll` & `winsound` on Windows). |
+| **`notify.py`** | Cross-platform OS desktop notifications (Linux, macOS, Windows). |
+| **`invite.py` & `tunnel.py`** | Short Base32 LAN invite codes and zero-config internet tunneling (`cloudflared` / `ssh`). |
+| **`assets/icons/`** | Custom SVG icon pack and glyph manifest (`icons.json`). |
+| **`Dockerfile` & `render.yaml`** | Container & Render deployment config for 24/7 cloud hosting. |
 
 ---
 
-## <img src="assets/icons/send.svg" width="20" height="20" alt="Quick Start" /> Installation &amp; Quick Start (By Operating System)
+## 🚀 Quick Setup & Run
 
-Choose your operating system below to clone, install, and run TermChat in under a minute.
+### Prerequisites
+- **Python 3.10+** and **Git**
 
-### Windows (PowerShell / Command Prompt)
-
-**Prerequisites:** Install [Python 3.9+](https://www.python.org/downloads/) (check **"Add Python to PATH"**) and [Git](https://git-scm.com/downloads).
-
-```powershell
-# 1. Clone the repository
+### 1. Clone & Install
+```bash
 git clone https://github.com/rampandey8076/cli-manager.git
 cd cli-manager
 
-# 2. Create and activate a virtual environment
 python -m venv venv
-.\venv\Scripts\activate
-
-# 3. Install dependencies
-pip install -r requirements.txt
-
-# 4. Run as a Client (join an existing room)
-python termchat.py
-
-# OR Run as a Server (host a room for your team)
-python termchat.py server
-```
-
-### macOS (Terminal)
-
-**Prerequisites:** Install Python 3 and Git (via Homebrew: `brew install python git`).
-
-```bash
-# 1. Clone the repository
-git clone https://github.com/rampandey8076/cli-manager.git
-cd cli-manager
-
-# 2. Create and activate a virtual environment
-python3 -m venv venv
+# Linux / macOS:
 source venv/bin/activate
+# Windows (PowerShell):
+# .\venv\Scripts\activate
 
-# 3. Install dependencies
 pip install -r requirements.txt
-
-# 4. Run as a Client (join an existing room)
-python3 termchat.py
-
-# OR Run as a Server (host a room for your team)
-python3 termchat.py server
 ```
 
-### Arch Linux (and Other Linux Distros)
-
-**Prerequisites (Arch Linux):**
-
+### 2. Join Your Team Chat
 ```bash
-sudo pacman -S python python-pip git
-```
-
-*(On Ubuntu/Debian: `sudo apt update && sudo apt install python3 python3-venv python3-pip git`)*
-
-**Clone, Install &amp; Run:**
-
-```bash
-# 1. Clone the repository
-git clone https://github.com/rampandey8076/cli-manager.git
-cd cli-manager
-
-# 2. Create and activate a virtual environment
-python -m venv venv
-source venv/bin/activate
-
-# 3. Install dependencies
-pip install -r requirements.txt
-
-# 4. Run as a Client (join an existing room)
 python termchat.py
-
-# OR Run as a Server (host a room for your team)
-python termchat.py server
 ```
+On the **Join Workspace** screen:
+1. Enter your server address (`wss://...`, invite code, or `localhost`), your username, and the shared team password.
+2. You have **up to 3 password attempts** before entering the chat.
+3. Optional background desktop notifications after quitting chat:
+   ```bash
+   python termchat.py --notify
+   ```
 
----
-
-## <img src="assets/icons/code.svg" width="20" height="20" alt="Usage" /> How to Use TermChat
-
-### 1. Hosting a Room (Server Commands)
-
-| Mode | Command | Best For |
-| :--- | :--- | :--- |
-| **Internet + LAN (Default)** | `python termchat.py server` | Instant public `wss://` tunnel + local invite code. Works across different networks with zero port forwarding. |
-| **Offline LAN-Only** | `python termchat.py server --lan` | Hackathons, college labs, or local Wi-Fi without internet access. |
-
-### 2. Joining a Room (Client Steps)
-
-1. Run `python termchat.py` (or `python3 termchat.py` on macOS).
-2. Enter the **Server URL** (`wss://...`) or **Invite Code** (e.g., `7K2M-9QXA-4VB`) shared by your host.
-3. Enter your **Username** and the **Team Password**.
-4. Start chatting.
-
-### 3. In-App Commands &amp; Shortcuts
-
-```text
-Hello team!              # Send an encrypted group message
-@alex Hey, check this    # Send a private end-to-end encrypted DM
-/code app.py             # Share a syntax-highlighted code file
-/paste                   # Open multi-line code paste modal (Ctrl+S to send)
-/send                    # Open the File & Folder picker (or press Ctrl+F)
-/react                   # React to a message with an emoji
-/who                     # See who is currently online
-/invite                  # Display the room invite code
-/fp                      # Verify server TLS & key fingerprints (or press F2)
-/theme                   # Switch TUI color themes
-/help                    # View all commands & keyboard shortcuts
-/quit                    # Disconnect and exit
-```
-
----
-
-## <img src="assets/icons/check.svg" width="20" height="20" alt="Features" /> Key Features
-
-| Icon | Feature | Description |
-| :---: | :--- | :--- |
-| <img src="assets/icons/lock.svg" width="22" height="22" alt="Encryption" /> | **End-to-End Encryption** | Group chats use **Scrypt + ChaCha20-Poly1305**; private `@dm` chats use **X25519 + HKDF-SHA256**. The server acts as a blind relay and only stores ciphertext. |
-| <img src="assets/icons/globe.svg" width="22" height="22" alt="Tunneling" /> | **Zero-Config Tunneling** | Built-in `tunnel.py` exposes your local server over the internet without router port forwarding or third-party accounts. |
-| <img src="assets/icons/code.svg" width="22" height="22" alt="Code Sharing" /> | **Code Sharing** | Share syntax-highlighted files (`/code <file>`) or multi-line snippets (`/paste`) directly inside the chat. |
-| <img src="assets/icons/folder.svg" width="22" height="22" alt="File Transfer" /> | **File &amp; Folder Transfer** | Press `Ctrl+F` to browse and send encrypted files or zipped folders safely to the group or a specific teammate. |
-| <img src="assets/icons/react.svg" width="22" height="22" alt="Reactions" /> | **Reactions &amp; Replies** | React to messages (`/react`) and thread conversations with replies. |
-| <img src="assets/icons/send.svg" width="22" height="22" alt="Offline Inbox" /> | **Offline DM Inbox** | Send `@user` messages even when a teammate is offline—they decrypt automatically the moment they reconnect. |
-
----
-
-## <img src="assets/icons/globe.svg" width="20" height="20" alt="Deployment" /> Cloud &amp; Docker Deployment
-
-### Deploy with Docker
-
+### 3. Host Your Own Relay Server (Optional)
 ```bash
-docker build -t termchat-server .
-docker run -p 8765:8765 termchat-server
+# Host over LAN + free public internet tunnel:
+python termchat.py server
+
+# Host LAN-only:
+python termchat.py server --lan
 ```
-
-### Deploy on Render (1-Click Blueprint)
-
-1. Fork this repository to your GitHub account.
-2. In the [Render Dashboard](https://dashboard.render.com/), click **New → Blueprint**.
-3. Select your forked repo and click **Apply**—Render will automatically deploy your 24/7 blind relay using `render.yaml`.
 
 ---
 
-## <img src="assets/icons/reply.svg" width="20" height="20" alt="Contributing" /> Contributing
+## ⌨️ Shortcuts & Slash Commands
 
-Contributions, issues, and feature requests are welcome.
+### Keyboard Shortcuts
+| Key | Action |
+| :--- | :--- |
+| **`Ctrl+K`** | Search all saved team & DM history (`SQLite` indexed) |
+| **`Ctrl+R`** | Start / stop & send voice message |
+| **`Ctrl+F`** | Open File & Folder Manager (`.zip` folders up to 2 MB) |
+| **`Ctrl+T`** | Open Theme Picker (`vscode`, `github`, `midnight`, `dracula`, `nord`, `matrix`, `light`) |
+| **`Ctrl+B`** | Toggle sidebar |
+| **`Ctrl+L`** | Clear local chat view |
+| **`F1` / `F2`** | About & Shortcuts / Verify X25519 Key Fingerprints |
+| **`Tab`** | Autocomplete `@name`, `/command`, themes, and reactions |
 
-1. Fork the project.
-2. Create your feature branch (`git checkout -b feature/AmazingFeature`).
-3. Commit your changes (`git commit -m 'Add AmazingFeature'`).
-4. Push to the branch (`git push origin feature/AmazingFeature`).
-5. Open a Pull Request.
+### Developer & Student Commands
+| Command | What It Does |
+| :--- | :--- |
+| **`@name message`** | Send an end-to-end encrypted private DM (queued offline if away) |
+| **`/room <name>`** | Switch or create a channel (`#general`, `#bugs`, `#deploy`, `#random`) |
+| **`/pin`** | Pin/unpin the latest message to the top `#pin-bar` |
+| **`/git [diff\|log]`** | Share live `git status`, `git diff --stat`, or recent commits |
+| **`/run <cmd>`** | Run a shell command and post its output as a code block |
+| **`/watch <cmd>`** | Run tests/builds in the background and post `✔ PASSED` / `✖ FAILED` |
+| **`/ai <question>`** | Ask AI about the latest code/error (`GEMINI_API_KEY`, `OPENAI_API_KEY`, or local Ollama) |
+| **`/secret [sec] <text>`** | Send a masked `🔒 SECRET` that auto-deletes for everyone after `sec` seconds (default `60s`) |
+| **`/clip [lang]`** | Paste code directly from your OS clipboard |
+| **`/export`** | Export current channel history to Markdown (`.md`) in `~/TermChat_received` |
+| **`/bug`, `/pr`, `/standup`, `/note`** | Structured templates for bug reports (auto-includes OS/Python/git branch), PRs, standups, and study notes |
+
+---
+
+## 🛡️ Security & Host Moderation
+
+- **No Name-Hopping**: Each device key (`~/.termchat/identity_<name>.key`) is locked to one username (`1 pub = 1 name`), and every login proves possession of the private key via an X25519 Diffie-Hellman challenge.
+- **Host Controls** (set `TERMCHAT_ADMIN_KEY=<secret>` on the server, then run `/admin <secret>` in chat):
+  - `/lock-room` / `/unlock-room` — Stop new registrations once your team has joined
+  - `/approve @name` — Allow a new teammate into a locked room
+  - `/kick @name` / `/ban @name` — Immediately disconnect or ban an abusive user
+- **Optional Server Env Vars**: `TERMCHAT_ACCESS_TOKEN`, `TERMCHAT_INVITE_ONLY=1`, `TERMCHAT_ALLOWED_USERS=ram,ekta,shadow,vedika`, `TERMCHAT_DATA=/var/data/termchat_data.json`.
+
+---
+
+## 👥 Built By
+**Team RAEV** — Ram · Aradhya · Ekta · Vedika
