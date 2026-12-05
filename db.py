@@ -99,6 +99,7 @@ class ServerDB:
             "locked": meta.get("locked") == "1",
             "banned": json.loads(meta.get("banned", "[]")),
             "approved": json.loads(meta.get("approved", "[]")),
+            "banned_keys": json.loads(meta.get("banned_keys", "{}")),
         }
 
     def save_all(
@@ -113,6 +114,7 @@ class ServerDB:
         locked: bool = False,
         banned: list[str] | None = None,
         approved: list[str] | None = None,
+        banned_keys: dict | None = None,
     ):
         with self.conn:
             self.conn.execute("DELETE FROM meta")
@@ -125,6 +127,7 @@ class ServerDB:
                     ("locked", "1" if locked else "0"),
                     ("banned", json.dumps(sorted(banned or []))),
                     ("approved", json.dumps(sorted(approved or []))),
+                    ("banned_keys", json.dumps(banned_keys or {})),
                 ],
             )
             self.conn.execute("DELETE FROM keys")
@@ -175,6 +178,14 @@ class ClientDB:
             CREATE INDEX IF NOT EXISTS idx_search_ts ON search_index(mid DESC);
             """
         )
+        try:                      # FTS5 is missing from some SQLite builds: fall back to LIKE
+            self.conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(author, scope, body)")
+            self.conn.execute("DELETE FROM search_fts")
+            self.conn.execute("INSERT INTO search_fts(rowid, author, scope, body) "
+                              "SELECT mid, author, scope, body FROM search_index")
+            self.fts = True
+        except sqlite3.OperationalError:
+            self.fts = False
         self.conn.commit()
 
     def close(self):
@@ -243,22 +254,35 @@ class ClientDB:
             self.conn.execute("DELETE FROM items")
             self.conn.executemany(
                 "INSERT INTO items(raw) VALUES (?)",
-                [(json.dumps(s),) for s in items[-1000:]],
+                [(json.dumps(s),) for s in items[-200:]],
             )
             if search_rows is not None:
                 self.conn.executemany(
                     "INSERT OR REPLACE INTO search_index(mid, kind, author, ts_str, scope, body) VALUES (?, ?, ?, ?, ?, ?)",
                     search_rows,
                 )
+                if self.fts:
+                    self.conn.executemany("DELETE FROM search_fts WHERE rowid = ?", [(r[0],) for r in search_rows])
+                    self.conn.executemany(
+                        "INSERT OR REPLACE INTO search_fts(rowid, author, scope, body) VALUES (?, ?, ?, ?)",
+                        [(r[0], r[2], r[4], r[5]) for r in search_rows],
+                    )
 
     def search_messages(self, query: str, limit: int = 40) -> list[tuple[int, str, str, str, str]]:
         terms = [t.strip().lower() for t in query.split() if t.strip()]
         sql = "SELECT mid, author, ts_str, scope, body FROM search_index"
+        clauses: list = []
         params: list = []
-        if terms:
-            clauses = ["LOWER(author || ' ' || scope || ' ' || body) LIKE ?" for _ in terms]
+        words = [t for t in terms if any(c.isalnum() for c in t)] if self.fts else []
+        if words:      # full-text, matching word prefixes
+            clauses.append("mid IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)")
+            params.append(" ".join('"' + t.replace('"', '""') + '"*' for t in words))
+        for t in terms:      # FTS ignores punctuation, so check terms like @name literally too
+            if t not in words or not t.isalnum():
+                clauses.append("LOWER(author || ' ' || scope || ' ' || body) LIKE ?")
+                params.append(f"%{t}%")
+        if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-            params.extend(f"%{t}%" for t in terms)
         sql += " ORDER BY mid DESC LIMIT ?"
         params.append(limit)
         return list(self.conn.execute(sql, params).fetchall())

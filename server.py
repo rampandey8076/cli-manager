@@ -15,6 +15,7 @@ import hmac
 import inspect
 import json
 import os
+import re
 import ssl
 import sys
 import time
@@ -38,6 +39,7 @@ from cryptography.x509.oid import NameOID
 from websockets.asyncio.server import serve, broadcast
 from websockets.exceptions import ConnectionClosed
 
+from crypto import PROTOCOL, auth_tag, password_verifier, valid_pub
 from db import ServerDB
 
 _DATA_DIR = Path(__file__).resolve().parent
@@ -62,24 +64,22 @@ def _default_salt() -> str:
     env_salt = os.environ.get("TERMCHAT_ROOM_SALT", "").strip()
     if env_salt:
         return env_salt
-    return hashlib.sha256(f"termchat-salt-v2:{DATA_FILE.name}".encode()).hexdigest()[:32]
+    return os.urandom(16).hex()          # random per server; persisted in the database
 
 
-def _default_pw_tag(salt: str | None = None) -> str:
+def _default_pw_tag(salt: str) -> str:
     pw = os.environ.get("TERMCHAT_TEAM_PASSWORD", "")
-    if not pw:
-        return ""
-    from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
-    use_salt = salt if salt is not None else _default_salt()
-    gkey = Scrypt(salt=f"termchat-team-v2:{use_salt}".encode(), length=32, n=2**14, r=8, p=1).derive(pw.encode())
-    return hashlib.sha256(b"termchat-pw-verify-v1" + gkey).hexdigest()[:32]
+    return password_verifier(auth_tag(pw, salt)) if pw else ""
 
 
 REACTIONS = {}    # str(mid) -> {emoji: [names]}   (only for messages still in HISTORY)
 PINS = set()      # pinned message IDs
 BANNED = set()
 APPROVED = {u.strip().lower() for u in os.environ.get("TERMCHAT_ALLOWED_USERS", "").split(",") if u.strip()}
-STATE = {"next": 1, "pw_tag": _default_pw_tag(), "salt": _default_salt(), "locked": os.environ.get("TERMCHAT_INVITE_ONLY") == "1"}
+_SALT = _default_salt()
+STATE = {"next": 1, "pw_tag": _default_pw_tag(_SALT), "salt": _SALT,
+         "locked": os.environ.get("TERMCHAT_INVITE_ONLY") == "1"}
+BANNED_KEYS = {}  # banned name -> public key it used
 PUBLIC_URL = {"url": None}
 ADMIN_KEY = os.environ.get("TERMCHAT_ADMIN_KEY", "")
 ACCESS_TOKEN = os.environ.get("TERMCHAT_ACCESS_TOKEN", "")
@@ -119,17 +119,25 @@ def prune_reactions():
 def load():
     try:
         d = get_db().load_all(legacy_json=DATA_FILE)
-        KEYS.update(d.get("keys", {}))
+        KEYS.update({n: k for n, k in d.get("keys", {}).items() if valid_pub(k)})
         HISTORY.extend(d.get("history", []))
         INBOX.update(d.get("inbox", {}))
         REACTIONS.update(d.get("reactions", {}))
         STATE["next"] = int(d.get("next", 1))
-        if d.get("salt"):
-            STATE["salt"] = str(d["salt"])
-        if os.environ.get("TERMCHAT_TEAM_PASSWORD", ""):
+        BANNED_KEYS.update(d.get("banned_keys", {}))
+        stored = str(d.get("pw_tag", ""))
+        legacy = bool(stored) and not stored.startswith("v3:")
+        env_pw = os.environ.get("TERMCHAT_TEAM_PASSWORD", "")
+        reset = os.environ.get("TERMCHAT_RESET_PASSWORD") == "1"
+        if d.get("salt") and not legacy:
+            STATE["salt"] = str(d["salt"])          # legacy salts were predictable, so they are replaced
+        if env_pw:
             STATE["pw_tag"] = _default_pw_tag(STATE["salt"])
         else:
-            STATE["pw_tag"] = str(d.get("pw_tag", ""))
+            STATE["pw_tag"] = "" if reset else stored
+            if legacy and not reset:
+                print("Stored password verifier uses the old format. Set TERMCHAT_TEAM_PASSWORD, "
+                      "or TERMCHAT_RESET_PASSWORD=1 once. Joins are refused until then.")
         if d.get("locked"):
             STATE["locked"] = True
         BANNED.update(str(u).lower() for u in d.get("banned", []))
@@ -143,6 +151,7 @@ def save_now():
         get_db().save_all(
             KEYS, HISTORY, INBOX, REACTIONS, STATE["next"], STATE["pw_tag"], STATE["salt"],
             locked=bool(STATE.get("locked")), banned=sorted(BANNED), approved=sorted(APPROVED),
+            banned_keys=dict(BANNED_KEYS),
         )
     except OSError as e:
         print(f"Warning: could not save data ({e}).")
@@ -241,47 +250,74 @@ def _verify_dh_proof(srv_priv: X25519PrivateKey, nonce: str, name: str, pub_b64:
         return False
 
 
+def _password_ok(auth: str) -> bool:
+    stored = STATE["pw_tag"]
+    if not stored:
+        return True
+    return hmac.compare_digest(password_verifier(auth).encode(), stored.encode())
+
+
+_CID = re.compile(r"[0-9a-f]{32}")
+
+
+def _valid_cid(cid) -> bool:
+    return isinstance(cid, str) and bool(_CID.fullmatch(cid))
+
+
+def _message_payload(kind: str, data: dict) -> tuple[dict, str]:
+    """-> (fields to relay, error). With a team password, and always for DMs, only ciphertext passes."""
+    encrypted_only = bool(STATE["pw_tag"]) or kind == "private" or bool(data.get("to"))
+    if encrypted_only and (data.get("text") or not data.get("ct")):
+        return {}, "Unencrypted message rejected."
+    payload = {k: str(data[k])[:MAX_LEN] for k in ("text", "ct") if data.get(k)}
+    if kind != "edit" and "ct" in payload:
+        if not _valid_cid(data.get("cid")):
+            return {}, "Message is missing its ID."
+        payload["cid"] = data["cid"]
+    return payload, ""
+
+
 async def handler(ws):
     name = None
     try:
-        data = json.loads(await ws.recv())
-        srv_priv = None
-        nonce = ""
-        if data.get("type") == "hello":
-            srv_priv = X25519PrivateKey.generate()
-            srv_pub = base64.b64encode(
-                srv_priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-            ).decode()
-            nonce = os.urandom(16).hex()
-            await ws.send(pack(type="challenge", srv_pub=srv_pub, nonce=nonce, salt=STATE["salt"]))
-            data = json.loads(await ws.recv())
+        data = _safe_json(await ws.recv())
+        # Every connection must start with hello: it is the only source of the proof challenge.
+        if data.get("type") != "hello" or data.get("v") != PROTOCOL:
+            await ws.send(pack(type="error", code="protocol",
+                               text="Incompatible client. Update TermChat to the latest version."))
+            return
+        srv_priv = X25519PrivateKey.generate()
+        srv_pub = base64.b64encode(
+            srv_priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        ).decode()
+        nonce = os.urandom(16).hex()
+        await ws.send(pack(type="challenge", v=PROTOCOL, srv_pub=srv_pub, nonce=nonce, salt=STATE["salt"]))
+        data = _safe_json(await ws.recv())
         if data.get("type") == "check_pw":
-            pw_tag = str(data.get("pw_tag", ""))[:64]
-            ok = (not STATE["pw_tag"]) or (pw_tag == STATE["pw_tag"])
+            ok = _password_ok(str(data.get("auth", ""))[:64])
             await ws.send(pack(type="pw_check", ok=ok, salt=STATE["salt"]))
             return
+        if data.get("type") != "join":
+            await ws.send(pack(type="error", text="Expected a join request."))
+            return
         name = str(data.get("name", "")).strip().lower()[:20]
-        pub = str(data.get("pub", ""))[:200]
-        pw_tag = str(data.get("pw_tag", ""))[:64]
+        pub = data.get("pub")
+        auth = str(data.get("auth", ""))[:64]
         since_mid = _parse_mid({"mid": data.get("since_mid", 0)})
-        if not name or " " in name or not pub:
-            await ws.send(pack(type="error", text="Invalid name (no spaces) or missing key."))
+        if not name or " " in name or not valid_pub(pub):
+            await ws.send(pack(type="error", text="Invalid name (no spaces) or public key."))
             return
         if ACCESS_TOKEN and not hmac.compare_digest(str(data.get("token", "")), ACCESS_TOKEN):
             await ws.send(pack(type="error", text="Invalid server access token."))
             return
-        if srv_priv is not None:
-            if not _verify_dh_proof(srv_priv, nonce, name, pub, str(data.get("proof", ""))):
-                await ws.send(pack(type="error", text="Handshake key verification failed."))
-                return
-        if STATE["pw_tag"] and pw_tag != STATE["pw_tag"]:
+        if not _verify_dh_proof(srv_priv, nonce, name, pub, str(data.get("proof", ""))):
+            await ws.send(pack(type="error", text="Handshake key verification failed."))
+            return
+        if not _password_ok(auth):
             await ws.send(pack(type="error", code="bad_password", text="Wrong team password."))
             return
-        if not STATE["pw_tag"] and pw_tag:
-            STATE["pw_tag"] = pw_tag
-            save()
-        if name in BANNED:
-            await ws.send(pack(type="error", text=f"'{name}' is banned from this workspace."))
+        if name in BANNED or pub in BANNED_KEYS.values():
+            await ws.send(pack(type="error", text="This name or device key is banned from this workspace."))
             return
         if name in KEYS and KEYS[name] != pub:
             await ws.send(pack(type="error", text=f"'{name}' belongs to a different key (another laptop or "
@@ -296,6 +332,9 @@ async def handler(ws):
         if STATE.get("locked") and name not in KEYS and name not in APPROVED:
             await ws.send(pack(type="error", text=f"Room registration is locked. Ask the host to run /approve {name}."))
             return
+        if not STATE["pw_tag"] and auth:          # first accepted member sets the password
+            STATE["pw_tag"] = password_verifier(auth)
+            save()
         old_ws = find_user(name)
         notify_only = bool(data.get("notify_only"))
         reconnected = False
@@ -349,11 +388,16 @@ async def handler(ws):
         async for raw in ws:
             data = json.loads(raw)
             kind = data.get("type")
-            payload = {k: str(data[k])[:MAX_LEN] for k in ("text", "ct") if data.get(k)}
+            payload = {}
+            if kind in ("chat", "private", "edit"):
+                payload, problem = _message_payload(kind, data)
+                if problem:
+                    await ws.send(pack(type="error", text=problem))
+                    continue
             now = int(time.time())
 
             if kind == "chat" and payload:                 # everyone
-                room = str(data.get("room", "general")).strip().lower()[:24] or "general"
+                room = str(data.get("room", "general")).strip().lower()[:24].strip() or "general"
                 msg = pack(type="chat", name=name, ts=now, mid=new_mid(), room=room, **payload)
                 HISTORY.append(msg)
                 del HISTORY[:-MAX_HISTORY]
@@ -378,14 +422,15 @@ async def handler(ws):
                         save()
                         await ws.send(pack(**msg, queued=True))
 
-            elif kind == "file" and data.get("ct") and len(str(data["ct"])) <= MAX_FILE:
+            elif kind == "file" and data.get("ct") and len(str(data["ct"])) <= MAX_FILE and _valid_cid(data.get("cid")):
                 ct = str(data["ct"])
+                cid = data["cid"]
                 is_voice = bool(data.get("voice"))
                 if data.get("to"):
                     to = str(data["to"]).strip().lower()
                     target = find_user(to)
                     if is_voice and to in KEYS:
-                        msg = pack(type="file", frm=name, to=to, ts=now, mid=new_mid(), voice=True, ct=ct)
+                        msg = pack(type="file", frm=name, to=to, ts=now, mid=new_mid(), voice=True, ct=ct, cid=cid)
                         if target:
                             await target.send(msg)
                         else:
@@ -395,17 +440,17 @@ async def handler(ws):
                     elif not target:
                         await ws.send(pack(type="error", text=f"'{to}' is offline. Files can only be sent to people who are online."))
                     else:
-                        await target.send(pack(type="file", frm=name, to=to, ct=ct))
+                        await target.send(pack(type="file", frm=name, to=to, ct=ct, cid=cid))
                 else:
                     if is_voice:
                         room = str(data.get("room", "general")).strip().lower()[:24] or "general"
-                        msg = pack(type="file", frm=name, ts=now, mid=new_mid(), room=room, voice=True, ct=ct)
+                        msg = pack(type="file", frm=name, ts=now, mid=new_mid(), room=room, voice=True, ct=ct, cid=cid)
                         HISTORY.append(msg)
                         del HISTORY[:-MAX_HISTORY]
                         save()
                         broadcast([w for w in CLIENTS if w is not ws], msg)
                     else:
-                        broadcast([w for w in CLIENTS if w is not ws], pack(type="file", frm=name, ct=ct))
+                        broadcast([w for w in CLIENTS if w is not ws], pack(type="file", frm=name, ct=ct, cid=cid))
 
             elif kind == "typing":                         # live only, never stored
                 broadcast([w for w in CLIENTS if w is not ws], pack(type="typing", name=name))
@@ -541,6 +586,7 @@ async def handler(ws):
                     broadcast(CLIENTS.keys(), pack(type="system", text=f"Host set registration: {state_lbl}"))
                 elif kind == "admin_approve" and target_u:
                     BANNED.discard(target_u)
+                    BANNED_KEYS.pop(target_u, None)
                     APPROVED.add(target_u)
                     save()
                     await ws.send(pack(type="system", text=f"Approved '{target_u}' to join."))
@@ -558,7 +604,9 @@ async def handler(ws):
                 elif kind == "admin_ban" and target_u:
                     BANNED.add(target_u)
                     APPROVED.discard(target_u)
-                    KEYS.pop(target_u, None)
+                    banned_key = KEYS.pop(target_u, None)
+                    if banned_key:
+                        BANNED_KEYS[target_u] = banned_key
                     INBOX.pop(target_u, None)
                     tws = find_user(target_u)
                     if tws:
@@ -570,6 +618,8 @@ async def handler(ws):
                             pass
                     save()
                     broadcast(CLIENTS.keys(), pack(type="system", text=f"{target_u} was banned by host"))
+                    await ws.send(pack(type="system", text="A ban blocks that name and device key only. They still "
+                                       "know the team password: lock the room and change the password."))
                     broadcast(CLIENTS.keys(), users_msg())
 
             elif kind == "remove_offline":                 # host-only: remove offline user(s) from saved roster
@@ -617,6 +667,7 @@ def resolve_port():
 async def main(port=None, host="0.0.0.0", on_ready=None, tunnel_port=None):
     port = int(port) if port is not None else resolve_port()
     load()
+    save_now()          # persist the salt straight away
     ctx, fp = make_ssl()
     print(f"Loaded {len(KEYS)} user(s), {len(HISTORY)} saved message(s) from {DATA_FILE.name}.")
     if ctx:

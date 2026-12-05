@@ -27,6 +27,31 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+def _keypair():
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    priv = X25519PrivateKey.generate()
+    raw = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return priv, ui_client.b64e(raw)
+
+
+async def _hello(ws):
+    import crypto
+    await ws.send(json.dumps({"type": "hello", "v": crypto.PROTOCOL}))
+    return json.loads(await asyncio.wait_for(ws.recv(), timeout=3))
+
+
+async def _join(ws, name, keys, password=""):
+    import crypto
+    priv, pub = keys
+    ch = await _hello(ws)
+    await ws.send(json.dumps({
+        "type": "join", "name": name, "pub": pub,
+        "proof": crypto.make_dh_proof(priv, ch["srv_pub"], ch["nonce"], name),
+        "auth": crypto.auth_tag(password, ch["salt"]),
+    }))
+
+
 class UnitTests(unittest.TestCase):
     def test_parse_address(self):
         code = invite.encode_invite("192.168.1.11", 8765)
@@ -108,9 +133,9 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("TermChat relay is running.", resp)
 
                 async with connect(f"ws://127.0.0.1:{port}") as ws1, connect(f"ws://127.0.0.1:{port}") as ws2:
-                    await ws1.send(json.dumps({"type": "join", "name": "alice", "pub": "p1"}))
+                    await _join(ws1, "alice", _keypair())
                     self.assertEqual(json.loads(await ws1.recv())["type"], "users")
-                    await ws2.send(json.dumps({"type": "join", "name": "bob", "pub": "p2"}))
+                    await _join(ws2, "bob", _keypair())
                     self.assertEqual(json.loads(await ws2.recv())["type"], "users")
 
                     await ws1.send(json.dumps({"type": "chat", "text": "ci test"}))
@@ -122,15 +147,16 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
 
                 # Same key reconnects while old socket is still open -> seamless takeover
                 async with connect(f"ws://127.0.0.1:{port}") as ws_old:
-                    await ws_old.send(json.dumps({"type": "join", "name": "carol", "pub": "pub_carol"}))
+                    carol = _keypair()
+                    await _join(ws_old, "carol", carol)
                     self.assertEqual(json.loads(await ws_old.recv())["type"], "users")
                     async with connect(f"ws://127.0.0.1:{port}") as ws_new:
-                        await ws_new.send(json.dumps({"type": "join", "name": "carol", "pub": "pub_carol"}))
+                        await _join(ws_new, "carol", carol)
                         msg = json.loads(await asyncio.wait_for(ws_new.recv(), timeout=3))
                         self.assertEqual(msg["type"], "users")
                         # Different key for same name must still be rejected
                         async with connect(f"ws://127.0.0.1:{port}") as ws_bad:
-                            await ws_bad.send(json.dumps({"type": "join", "name": "carol", "pub": "wrong_pub"}))
+                            await _join(ws_bad, "carol", _keypair())
                             err = json.loads(await asyncio.wait_for(ws_bad.recv(), timeout=3))
                             self.assertEqual(err["type"], "error")
             finally:
@@ -169,7 +195,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
                     gkey = ui_client.group_key("ci-secret", server.STATE["salt"])
                     async with connect(f"ws://127.0.0.1:{port}") as bws:
-                        await bws.send(json.dumps({"type": "join", "name": "bob", "pub": bpub}))
+                        await _join(bws, "bob", (bpriv, bpub), "ci-secret")
                         await bws.recv()
 
                         app = ui_client.ChatApp("127.0.0.1", str(port), "alice", "ci-secret", scheme="ws", verify_ca=False)
@@ -182,7 +208,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                             await pilot.press("enter")
                             await pilot.pause(0.1)
 
-                            await bws.send(json.dumps({"type": "chat", "ct": ui_client.seal(gkey, "hello ci")}))
+                            await bws.send(json.dumps(ui_client.chat_packet(gkey, "bob", "general", "hello ci")))
                             for _ in range(30):
                                 if list(app.query(ui_client.MessageBox)):
                                     break
@@ -234,8 +260,9 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                                     break
                                 await pilot.pause(0.05)
                             self.assertTrue(app.bubbles[my_box.msg_mid][1]["d"].get("edited"))
-                            self.assertEqual(ui_client.unseal(app.gkey, app.bubbles[my_box.msg_mid][1]["d"]["ct"]), "fixed message")
+                            self.assertEqual(ui_client.open_chat(app.gkey, app.bubbles[my_box.msg_mid][1]["d"]), "fixed message")
 
+                            await pilot.pause(0.1)
                             await pilot.click(my_btns["delete"])
                             await pilot.pause(0.1)
                             self.assertIsInstance(app.screen, ui_client.ConfirmDeleteScreen)
@@ -280,7 +307,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                             app.screen.query_one("#code", ui_client.TextArea).text = "fn main() {}"
                             await pilot.click("#paste-send")
                             await pilot.pause(0.2)
-                            self.assertTrue(any("```rust" in ui_client.unseal(app.gkey, s["d"]["ct"])
+                            self.assertTrue(any("```rust" in ui_client.open_chat(app.gkey, s["d"])
                                                 for s in app.items if s.get("k") == "chat" and s["d"].get("ct")))
 
                             # SearchScreen filters and jumps to message
@@ -331,7 +358,8 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                             for _ in range(25):
                                 pkt = json.loads(await asyncio.wait_for(bws.recv(), timeout=2))
                                 if pkt.get("type") == "file":
-                                    raw = ui_client.unseal_bytes(app.gkey, pkt["ct"])
+                                    aad = ui_client.file_aad(pkt["frm"], pkt["cid"], room=pkt.get("room"), voice=bool(pkt.get("voice")))
+                                    raw = ui_client.unseal_bytes(app.gkey, pkt["ct"], aad)
                                     hdr, payload = raw.split(b"\n", 1)
                                     meta = json.loads(hdr.decode())
                                     if meta.get("kind") == "voice" and len(payload) > 44:
@@ -374,21 +402,16 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
 
                         # While alice is offline, bob sends a team message -> alice must receive it when she launches app2
                         async with connect(f"ws://127.0.0.1:{port}") as bws_off:
-                            await bws_off.send(json.dumps({
-                                "name": "bob",
-                                "pub": bpub,
-                                "pw_tag": ui_client.pw_verify_tag(ui_client.group_key("ci-secret", server.STATE["salt"])),
-                            }))
+                            await _join(bws_off, "bob", (bpriv, bpub), "ci-secret")
                             for _ in range(10):
                                 pkt = json.loads(await asyncio.wait_for(bws_off.recv(), timeout=2))
                                 if pkt.get("type") == "system" and "end of history" in pkt.get("text", ""):
                                     break
                                 if pkt.get("type") == "users" and not server.HISTORY:
                                     break
-                            await bws_off.send(json.dumps({
-                                "type": "chat",
-                                "ct": ui_client.seal(ui_client.group_key("ci-secret", server.STATE["salt"]), "team msg while alice offline"),
-                            }))
+                            await bws_off.send(json.dumps(ui_client.chat_packet(
+                                ui_client.group_key("ci-secret", server.STATE["salt"]), "bob", "general",
+                                "team msg while alice offline")))
                             for _ in range(10):
                                 pkt = json.loads(await asyncio.wait_for(bws_off.recv(), timeout=2))
                                 if pkt.get("type") == "chat":
@@ -420,13 +443,15 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
 
                         # Wrong password check_pw & ChatApp exit with BAD_PASSWORD_EXIT
                         async with connect(f"ws://127.0.0.1:{port}") as pws:
-                            wrong_tag = ui_client.pw_verify_tag(ui_client.group_key("wrong-pw", server.STATE["salt"]))
-                            await pws.send(json.dumps({"type": "check_pw", "pw_tag": wrong_tag}))
+                            await _hello(pws)
+                            wrong_tag = ui_client.auth_tag("wrong-pw", server.STATE["salt"])
+                            await pws.send(json.dumps({"type": "check_pw", "auth": wrong_tag}))
                             res = json.loads(await asyncio.wait_for(pws.recv(), timeout=2))
                             self.assertEqual(res["ok"], False)
                         async with connect(f"ws://127.0.0.1:{port}") as pws2:
-                            right_tag = ui_client.pw_verify_tag(ui_client.group_key("ci-secret", server.STATE["salt"]))
-                            await pws2.send(json.dumps({"type": "check_pw", "pw_tag": right_tag}))
+                            await _hello(pws2)
+                            right_tag = ui_client.auth_tag("ci-secret", server.STATE["salt"])
+                            await pws2.send(json.dumps({"type": "check_pw", "auth": right_tag}))
                             res2 = json.loads(await asyncio.wait_for(pws2.recv(), timeout=2))
                             self.assertEqual(res2["ok"], True)
 
@@ -645,14 +670,14 @@ class VoiceAndIconTests(unittest.TestCase):
                             serialization.Encoding.Raw, serialization.PublicFormat.Raw
                         ))
                         async with connect(f"ws://127.0.0.1:{port}") as ws1:
-                            await ws1.send(json.dumps({"name": "ram", "pub": pub1}))
+                            await _join(ws1, "ram", (p1, pub1))
                             for _ in range(5):
                                 pkt = json.loads(await asyncio.wait_for(ws1.recv(), timeout=2))
                                 if pkt.get("type") == "users":
                                     break
                             # Same key trying to register a second username must fail
                             async with connect(f"ws://127.0.0.1:{port}") as ws_dup:
-                                await ws_dup.send(json.dumps({"name": "ram_clone", "pub": pub1}))
+                                await _join(ws_dup, "ram_clone", (p1, pub1))
                                 err = json.loads(await asyncio.wait_for(ws_dup.recv(), timeout=2))
                                 self.assertEqual(err["type"], "error")
                                 self.assertIn("Switching usernames is disabled", err["text"])
@@ -666,7 +691,7 @@ class VoiceAndIconTests(unittest.TestCase):
                                 serialization.Encoding.Raw, serialization.PublicFormat.Raw
                             ))
                             async with connect(f"ws://127.0.0.1:{port}") as ws_stranger:
-                                await ws_stranger.send(json.dumps({"name": "stranger", "pub": pub2}))
+                                await _join(ws_stranger, "stranger", (p2, pub2))
                                 err2 = json.loads(await asyncio.wait_for(ws_stranger.recv(), timeout=2))
                                 self.assertEqual(err2["type"], "error")
                                 self.assertIn("locked", err2["text"].lower())
@@ -675,7 +700,7 @@ class VoiceAndIconTests(unittest.TestCase):
                             await ws1.send(json.dumps({"type": "admin_approve", "name": "stranger", "admin_key": "host-secret"}))
                             await asyncio.sleep(0.1)
                             async with connect(f"ws://127.0.0.1:{port}") as ws_ok:
-                                await ws_ok.send(json.dumps({"name": "stranger", "pub": pub2}))
+                                await _join(ws_ok, "stranger", (p2, pub2))
                                 pkt = json.loads(await asyncio.wait_for(ws_ok.recv(), timeout=2))
                                 self.assertEqual(pkt["type"], "users")
                                 self.assertIn("stranger", pkt["keys"])

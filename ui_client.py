@@ -56,12 +56,24 @@ from crypto import (
     b64e,
     dm_key,
     fingerprint,
+    PROTOCOL,
+    auth_tag,
+    chat_packet,
+    derive_keys,
+    dm_packet,
+    file_aad,
     group_key,
+    new_cid,
+    norm_room,
+    open_chat,
+    open_dm,
+    valid_pub,
+    chat_aad,
+    dm_aad,
     load_identity,
     make_ca_ssl_context,
     make_dh_proof,
     pin_check,
-    pw_verify_tag,
     seal,
     seal_bytes,
     server_fingerprint,
@@ -2167,8 +2179,11 @@ class ChatApp(App):
         self.pub = b64e(self.priv.public_key().public_bytes(
             serialization.Encoding.Raw, serialization.PublicFormat.Raw))
         self._password = password
-        self.legacy_gkey = group_key(password) if password else None
-        self.gkey = gkey if gkey is not None else self.legacy_gkey
+        # placeholder until the server sends its salt, so plaintext is never accepted meanwhile
+        self.gkey = gkey if gkey is not None else group_key(password)
+        self.auth = ""
+        self.pending_keys: dict[str, str] = {}   # peers whose key changed and is not yet trusted
+        self.cid_mids: dict[str, object] = {}    # client message id -> server mid (replay detection)
         self.keys = {}              # every registered user -> public key (from server)
         self.online = set()
         self.conn = "wait"          # wait | ok | bad
@@ -2423,6 +2438,10 @@ class ChatApp(App):
         except OSError:
             pass
         saved_items = self._load_local_state()
+        for it in saved_items:
+            src = it["d"] if isinstance(it.get("d"), dict) else it
+            if src.get("cid"):
+                self.cid_mids[src["cid"]] = src.get("mid")
         self.refresh_css()
         self.w_input.disabled = True
         self.render_chrome()
@@ -3319,24 +3338,25 @@ class ChatApp(App):
                     self.steps["tls"] = "ok"
                     self.render_splash()
                 self.ws = ws
-                await ws.send(json.dumps({"type": "hello"}))
+                await ws.send(json.dumps({"type": "hello", "v": PROTOCOL}))
                 ch_raw = await asyncio.wait_for(ws.recv(), timeout=12.0)
                 ch = json.loads(ch_raw)
-                proof = ""
-                if ch.get("type") == "challenge":
-                    salt = ch.get("salt", "")
-                    if self._password and salt:
-                        new_gkey = group_key(self._password, salt)
-                        if new_gkey != self.gkey:
-                            self.gkey = new_gkey
-                            self._gkey_updated = True
-                    proof = make_dh_proof(self.priv, ch["srv_pub"], ch["nonce"], self.username)
+                if ch.get("type") != "challenge" or ch.get("v") != PROTOCOL or not ch.get("salt"):
+                    self.fatal = True
+                    self.add_error(ch.get("text") or "This server runs an incompatible version. Update the server.")
+                    return
+                if self._password:
+                    new_gkey, self.auth = await asyncio.to_thread(derive_keys, self._password, ch["salt"])
+                    if new_gkey != self.gkey:
+                        self.gkey = new_gkey
+                        self._gkey_updated = True
+                proof = make_dh_proof(self.priv, ch["srv_pub"], ch["nonce"], self.username)
                 await ws.send(json.dumps({
                     "type": "join",
                     "name": self.username,
                     "pub": self.pub,
                     "proof": proof,
-                    "pw_tag": pw_verify_tag(self.gkey),
+                    "auth": self.auth,
                     "token": os.environ.get("TERMCHAT_ACCESS_TOKEN", ""),
                     "since_mid": self.max_mid,
                 }))
@@ -3390,24 +3410,57 @@ class ChatApp(App):
     def read_group(self, d):
         """-> (text, tag)"""
         if d.get("ct"):
-            for key in (self.gkey, self.legacy_gkey):
-                if not key:
-                    continue
+            if self.gkey:
                 try:
-                    return unseal(key, d["ct"]), "(enc)"
+                    return open_chat(self.gkey, d), "(enc)"
                 except Exception:
                     pass
             return "", "(locked)"
-        return d.get("text", ""), "(plain)" if self.gkey else ""
+        if self.gkey:                  # never show unencrypted text in an encrypted workspace
+            return "", "(locked)"
+        return d.get("text", ""), ""
 
     def read_private(self, d):
         peer = d["to"] if d["frm"] == self.username else d["frm"]
         if d.get("ct") and peer in self.keys:
             try:
-                return unseal(dm_key(self.priv, self.keys[peer]), d["ct"]), "(enc)"
+                return open_dm(dm_key(self.priv, self.keys[peer]), d), "(enc)"
             except Exception:
                 return "", "(locked)"
         return "", "(locked)"
+
+    def is_replay(self, d) -> bool:
+        cid, mid = d.get("cid"), d.get("mid")
+        if not cid:
+            return False
+        if cid in self.cid_mids and (mid is None or self.cid_mids[cid] != mid):
+            self.add_error("Blocked a replayed message. The server may be misbehaving.")
+            return True
+        self.cid_mids[cid] = mid
+        return False
+
+    def accept_keys(self, keys: dict):
+        """Pin each peer's first key. A different key is held back until the user runs /trust."""
+        for user, pub in keys.items():
+            if not valid_pub(pub):
+                continue
+            old = self.keys.get(user)
+            if old is None or old == pub or user == self.username:
+                self.keys[user] = pub
+                self.pending_keys.pop(user, None)
+            elif self.pending_keys.get(user) != pub:
+                self.pending_keys[user] = pub
+                self.bell()
+                warning = (f"WARNING: {user}'s encryption key CHANGED. Private messages to them are blocked. "
+                           f"New fingerprint: {fingerprint(pub)}. Verify it with them, then /trust {user}")
+                self.add_error(warning)
+                self.notify(warning, title="Security warning", severity="error", timeout=20)
+
+    def key_blocked(self, peer) -> bool:
+        if peer and peer in self.pending_keys:
+            self.add_error(f"Not sent: {peer}'s key changed. Verify it, then /trust {peer}")
+            return True
+        return False
 
     def note_unread(self):
         if self.blurred:
@@ -3419,6 +3472,8 @@ class ChatApp(App):
 
     def handle(self, d):
         t = d.get("type")
+        if t in ("chat", "private", "file") and self.is_replay(d):
+            return
         if t == "chat":
             mid = d.get("mid")
             if mid is not None:
@@ -3507,7 +3562,7 @@ class ChatApp(App):
         elif t == "file":
             self.receive_file(d)
         elif t == "users":
-            self.keys.update(d.get("keys", {}))
+            self.accept_keys(d.get("keys", {}))
             self.online = set(d["users"])
             self.render_people()
             self.refresh_top()
@@ -3606,7 +3661,8 @@ class ChatApp(App):
                 key = self.gkey
             else:
                 raise ValueError("no team password")
-            header, _, data = unseal_bytes(key, d["ct"]).partition(b"\n")
+            aad = file_aad(sender, d.get("cid", ""), to=d.get("to"), room=d.get("room"), voice=bool(d.get("voice")))
+            header, _, data = unseal_bytes(key, d["ct"], aad).partition(b"\n")
             meta = json.loads(header)
             kind = meta.get("kind", "file")
             fname = Path(meta["f"].replace("\\", "/")).name
@@ -3647,7 +3703,7 @@ class ChatApp(App):
         if meta.get("kind") == "voice":
             dur = float(meta.get("dur") or wav_duration(dest))
             dur_str = fmt_duration(dur)
-            self.push({"k": "voice", "mid": mid, "ts": d.get("ts") or 0, "sub": f"from {sender} {scope}",
+            self.push({"k": "voice", "mid": mid, "cid": d.get("cid"), "ts": d.get("ts") or 0, "sub": f"from {sender} {scope}",
                        "dur": dur_str, "dur_sec": round(dur, 2), "kb": len(data) // 1024 + 1, "path": str(dest)})
             self._save_local_state()
             self.notify(f"Voice message ({dur_str}) from {sender}", title="Voice message", timeout=5)
@@ -3689,7 +3745,7 @@ class ChatApp(App):
         if len(text.encode()) > MAX_TEXT_BYTES:
             self.add_error(f"Message too long ({len(text.encode())} bytes, max {MAX_TEXT_BYTES}). Use /send for big files")
         elif self.gkey:
-            await self.ws.send(json.dumps({"type": "chat", "room": self.current_room, "ct": seal(self.gkey, text)}))
+            await self.ws.send(json.dumps(chat_packet(self.gkey, self.username, self.current_room, text)))
         else:
             await self.ws.send(json.dumps({"type": "chat", "room": self.current_room, "text": text}))
 
@@ -3704,7 +3760,11 @@ class ChatApp(App):
         if not target and not self.gkey:
             self.add_error("Set a team password to send to everyone, or use /send @name path")
             return
+        if self.key_blocked(target):
+            return
         key = dm_key(self.priv, self.keys[target]) if target else self.gkey
+        cid = new_cid()
+        aad = file_aad(self.username, cid, to=target)
         who = f"@{target}" if target else "everyone"
         if p.is_dir():
             try:
@@ -3713,7 +3773,7 @@ class ChatApp(App):
                 self.add_error(str(e))
                 return
             raw = json.dumps({"f": p.name, "kind": "dir", "count": file_count}).encode() + b"\n" + zip_bytes
-            msg = {"type": "file", "ct": seal_bytes(key, raw)}
+            msg = {"type": "file", "cid": cid, "ct": seal_bytes(key, raw, aad)}
             if target:
                 msg["to"] = target
             await self.ws.send(json.dumps(msg))
@@ -3729,7 +3789,7 @@ class ChatApp(App):
             return
         file_bytes = await asyncio.to_thread(p.read_bytes)
         raw = json.dumps({"f": p.name, "kind": "file"}).encode() + b"\n" + file_bytes
-        msg = {"type": "file", "ct": seal_bytes(key, raw)}
+        msg = {"type": "file", "cid": cid, "ct": seal_bytes(key, raw, aad)}
         if target:
             msg["to"] = target
         await self.ws.send(json.dumps(msg))
@@ -3838,11 +3898,15 @@ class ChatApp(App):
         if len(data) > MAX_FILE_BYTES:
             self.add_error("Voice message too long (max 2 MB)")
             return
+        if self.key_blocked(target):
+            return
         key = dm_key(self.priv, self.keys[target]) if target else self.gkey
         who = f"@{target}" if target else "everyone"
         dur_str = fmt_duration(dur)
         raw = json.dumps({"f": wav_path.name, "kind": "voice", "dur": round(dur, 2)}).encode() + b"\n" + data
-        msg = {"type": "file", "voice": True, "room": self.current_room, "ct": seal_bytes(key, raw)}
+        room, cid = norm_room(self.current_room), new_cid()
+        aad = file_aad(self.username, cid, to=target, room=room, voice=True)
+        msg = {"type": "file", "voice": True, "room": room, "cid": cid, "ct": seal_bytes(key, raw, aad)}
         if target:
             msg["to"] = target
         await self.ws.send(json.dumps(msg))
@@ -4065,11 +4129,17 @@ class ChatApp(App):
                             self.add_error(f"Edited message too long (max {MAX_TEXT_BYTES} bytes)")
                         else:
                             payload = {"type": "edit", "mid": mid}
+                            original = self.bubbles[mid][1]["d"] if mid in self.bubbles else {}
+                            cid = original.get("cid", "")
                             if peer:
+                                if self.key_blocked(peer):
+                                    return
                                 payload["to"] = peer
-                                payload["ct"] = seal(dm_key(self.priv, self.keys[peer]), full)
+                                payload["ct"] = seal(dm_key(self.priv, self.keys[peer]), full,
+                                                     dm_aad(self.username, peer, cid))
                             elif self.gkey:
-                                payload["ct"] = seal(self.gkey, full)
+                                payload["ct"] = seal(self.gkey, full,
+                                                     chat_aad(self.username, original.get("room"), cid))
                             else:
                                 payload["text"] = full
                             self.run_worker(self.send_json(payload), group="net")
@@ -4136,15 +4206,7 @@ class ChatApp(App):
                             self.w_input.focus()
                     self.push_screen(PasteScreen("python"), on_paste)
                 elif op == "paste":
-                    clip = ""
-                    try:
-                        import subprocess
-                        if sys.platform == "darwin":
-                            clip = subprocess.check_output(["pbpaste"], text=True, timeout=1.5)
-                        elif sys.platform.startswith("linux"):
-                            clip = subprocess.check_output(["xclip", "-o", "-selection", "clipboard"], text=True, timeout=1.5)
-                    except Exception:
-                        clip = ""
+                    clip = read_clipboard_text()
                     if clip:
                         pos = self.w_input.cursor_position
                         val = self.w_input.value
@@ -4458,6 +4520,15 @@ class ChatApp(App):
                 await self.send_group(f"POLL: {items[0]}\n{options}\nReply with your option number.")
             else:
                 await self.send_group("TO-DO\n" + "\n".join(f"  [ ] {t}" for t in items))
+        elif cmd == "/trust":
+            peer = arg.strip().lstrip("@").lower()
+            if peer not in self.pending_keys:
+                self.add_error("Usage: /trust name  (only after a key-change warning)")
+            else:
+                self.keys[peer] = self.pending_keys.pop(peer)
+                self._save_local_state()
+                self.add_system(f"Now trusting {peer}'s new key: {fingerprint(self.keys[peer])}")
+                await self.rebuild_chat()
         elif cmd == "/theme":
             if arg.lower() in THEMES:
                 self.run_worker(self.apply_theme(arg.lower()), group="theme", exclusive=True)
@@ -4552,9 +4623,8 @@ class ChatApp(App):
                     self.clear_reply()
                 if len(body.encode()) > MAX_TEXT_BYTES:
                     self.add_error(f"Message too long (max {MAX_TEXT_BYTES} bytes)")
-                else:
-                    ct = seal(dm_key(self.priv, self.keys[to]), body)
-                    await self.ws.send(json.dumps({"type": "private", "to": to, "ct": ct}))
+                elif not self.key_blocked(to):
+                    await self.ws.send(json.dumps(dm_packet(dm_key(self.priv, self.keys[to]), self.username, to, body)))
         elif cmd:
             self.add_error("Unknown command. Press F1 for help")
         else:
