@@ -45,7 +45,7 @@ from textual.css.query import NoMatches
 from textual.containers import Container, Horizontal, HorizontalScroll, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.suggester import Suggester
-from textual.widgets import Button, DirectoryTree, Footer, Input, Static, TextArea, Tree
+from textual.widgets import Button, ContentSwitcher, DirectoryTree, Footer, Input, Static, TextArea, Tree
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidMessage
 
@@ -83,6 +83,7 @@ from crypto import (
 from db import ClientDB
 from invite import Endpoint, encode_invite, lan_ip, parse_address
 from notify import notify_desktop
+import views
 from voice import fmt_duration, play_audio_blocking, start_playback, start_recording, stop_playback, stop_recording, wav_duration
 
 
@@ -166,7 +167,7 @@ LANGS = {".py": "python", ".js": "javascript", ".ts": "typescript", ".c": "c", "
          ".java": "java", ".go": "go", ".rs": "rust", ".sh": "bash", ".json": "json", ".html": "html",
          ".css": "css", ".md": "markdown", ".sql": "sql", ".yml": "yaml", ".yaml": "yaml", ".toml": "toml",
          ".rb": "ruby", ".php": "php", ".lua": "lua", ".kt": "kotlin", ".swift": "swift"}
-FENCE = re.compile(r"```([\w+#-]*)\n(.*?)```", re.S)
+FENCE = re.compile(r"```([\w+#-]*(?::\d+)?)\n(.*?)```", re.S)   # ```python:212 starts line numbers at 212
 REPLY_PREFIX = "\x1fREPLY:"
 SKIP_DIRS = {".git", "venv", ".venv", "__pycache__", "node_modules", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
 MAX_FOLDER_FILES = 500
@@ -199,7 +200,7 @@ def decode_reply(text: str) -> tuple[dict | None, str]:
 
 def make_snippet(text: str) -> str:
     _, body = decode_reply(text)
-    clean = FENCE.sub(lambda m: f"[{m.group(1) or 'code'}] {m.group(2)}", body)
+    clean = FENCE.sub(lambda m: f"[{(m.group(1) or 'code').split(':')[0]}] {m.group(2)}", body)
     flat = " ".join(clean.split())
     return (flat[:71] + "…") if len(flat) > 72 else flat
 
@@ -302,6 +303,7 @@ THEMES = {
                   users=["#1d4ed8", "#be185d", "#4d7c0f", "#b45309", "#7e22ce", "#0f766e", "#c2410c", "#4338ca"]),
 }
 T = dict(THEMES["midnight"])        # the active theme (module-level so every widget reads the same colors)
+views.T = T                         # workspace views read the same live theme dict
 
 
 def color_for(name):
@@ -411,7 +413,9 @@ def body_parts(text, me=None):
         pre = text[pos:m.start()].strip("\n")
         if pre:
             parts.append(plain(pre))
-        lang = (m.group(1) or "text").lower()
+        lang, _, start = (m.group(1) or "text").lower().partition(":")
+        start_line = int(start) if start.isdigit() else 1
+        lang = lang or "text"
         code_body = m.group(2).rstrip("\n")
         if lang == "diff":
             dt = Text()
@@ -429,7 +433,7 @@ def body_parts(text, me=None):
             parts.append(dt)
         else:
             syn = Syntax(code_body, lang, theme=T["syntax"],
-                         line_numbers=True, word_wrap=True, background_color=T["code"])
+                         line_numbers=True, start_line=start_line, word_wrap=True, background_color=T["code"])
             parts.append(Panel(
                 syn,
                 box=rich_box.ROUNDED,
@@ -2132,9 +2136,21 @@ class JoinApp(App):
 
 class ChatApp(App):
     TITLE = "TermChat"
-    CSS = CSS
+    CSS = CSS + views.VIEWS_CSS
     BINDINGS = [
         Binding("f1", "about", "Help"),
+        Binding("f3", "toggle_sidebar", "Channels", show=False),
+        Binding("f8", "toggle_voice", "Voice", show=False),
+        Binding("f9", "open_files", "Files", show=False),
+        Binding("f5", "run_recipe('test')", "Test"),
+        Binding("f6", "run_recipe('lint')", "Lint"),
+        Binding("f7", "run_recipe('relay')", "Relay"),
+        Binding("1", "show_view('today')", "Today", show=False),
+        Binding("2", "show_view('chat')", "Chat", show=False),
+        Binding("3", "show_view('review')", "Review", show=False),
+        Binding("4", "show_view('jobs')", "Jobs", show=False),
+        Binding("5", "show_view('tasks')", "Tasks", show=False),
+        Binding("6", "show_view('setup')", "Setup", show=False),
         Binding("f2", "keys", "Security"),
         Binding("ctrl+k", "search_chat", "Search"),
         Binding("ctrl+t", "theme_picker", "Theme"),
@@ -2239,6 +2255,8 @@ class ChatApp(App):
         self.sidebar_hidden_by_user: bool = False
         self._unseen_below: int = 0
         self._last_date_str: str | None = None
+        self.ws_state = views.Workspace(self.username)
+        self.current_view = "chat"
 
     def _load_hidden_offline(self) -> set[str]:
         try:
@@ -2363,57 +2381,65 @@ class ChatApp(App):
                 yield Static("", id="p-lock", classes="pill info")
                 yield Static("", id="p-online", classes="pill info")
             with Horizontal(id="body"):
-                with Vertical(id="side"):
-                    with VerticalScroll(id="side-scroll"):
-                        yield Static(id="channels-head")
-                        with Vertical(id="channels"):
-                            for rm in self.rooms:
-                                yield RoomButton(rm, active=(rm == self.current_room))
-                        yield Static(id="people")
-                        yield Button("", id="btn-offline", compact=True, flat=True)
-                        yield Vertical(id="offline-box")
-                    with Vertical(id="side-bottom"):
-                        with Horizontal(id="side-btns"):
-                            yield Button("/invite", id="btn-side-invite", compact=True, classes="side-act")
-                            yield Button("F2 Keys", id="btn-side-sec", compact=True, classes="side-act")
-                        yield Static(id="side-footer")
-                with Vertical(id="main"):
-                    with Horizontal(id="chan-bar"):
-                        yield Static(id="chan-info")
-                        yield Button("⌕ Search ^K", id="btn-chan-search", compact=True, flat=True)
-                        yield Button("⌘ Actions ^P", id="btn-chan-actions", compact=True, flat=True)
-                    with Horizontal(id="pin-bar"):
-                        yield Static("", id="pin-text")
-                        yield Button("p View", id="btn-pin-jump", compact=True, flat=True)
-                        yield Button("✕", id="btn-pin-close", compact=True, flat=True)
-                    yield VerticalScroll(id="chat")
-                    with Horizontal(id="jump-bar"):
-                        yield Button("↓ Jump to latest", id="btn-jump-bottom", compact=True, flat=True)
-                    yield Static(id="typing")
-                    with Vertical(id="composer-wrap"):
-                        with Horizontal(id="mode-row"):
-                            yield Static(id="mode")
-                            yield Static("", id="draft-status")
-                        with Horizontal(id="reply-bar"):
-                            yield Static("", id="reply-text")
-                            yield Button("✕", id="btn-cancel-reply", compact=True, flat=True)
-                        with Horizontal(id="rec-bar"):
-                            yield Static("", id="rec-text")
-                            yield Button(f"{ICONS['send']} Send", id="btn-rec-send", classes="rec-btn", compact=True, flat=True)
-                            yield Button(f"{ICONS['close']} Cancel", id="btn-rec-cancel", classes="rec-btn", compact=True, flat=True)
-                        with Horizontal(id="composer"):
-                            yield Button(ICONS["attach"], id="btn-attach", classes="comp-btn", compact=True,
-                                         tooltip="File & Folder Manager (Ctrl+F)")
-                            yield Button(ICONS["code"], id="btn-code", classes="comp-btn", compact=True,
-                                         tooltip="Paste code snippet")
-                            yield Button("☺", id="btn-emoji", classes="comp-btn", compact=True,
-                                         tooltip="Send emoji / icon")
-                            yield Input(placeholder="Message #general...",
-                                        id="input", suggester=Complete(self))
-                            yield Button("Mic", id="btn-voice", classes="comp-btn comp-mic", compact=True,
-                                         tooltip="Record voice message (Ctrl+R)")
-                            yield Button(ICONS["send"], id="btn-send", classes="comp-btn comp-send", compact=True,
-                                         tooltip="Send message")
+                yield views.NavRail(id="nav")
+                with ContentSwitcher(initial="v-chat", id="views"):
+                    with Horizontal(id="v-chat"):
+                        with Vertical(id="side"):
+                            with VerticalScroll(id="side-scroll"):
+                                yield Static(id="channels-head")
+                                with Vertical(id="channels"):
+                                    for rm in self.rooms:
+                                        yield RoomButton(rm, active=(rm == self.current_room))
+                                yield Static(id="people")
+                                yield Button("", id="btn-offline", compact=True, flat=True)
+                                yield Vertical(id="offline-box")
+                            with Vertical(id="side-bottom"):
+                                with Horizontal(id="side-btns"):
+                                    yield Button("/invite", id="btn-side-invite", compact=True, classes="side-act")
+                                    yield Button("F2 Keys", id="btn-side-sec", compact=True, classes="side-act")
+                                yield Static(id="side-footer")
+                        with Vertical(id="main"):
+                            with Horizontal(id="chan-bar"):
+                                yield Static(id="chan-info")
+                                yield Button("⌕ Search ^K", id="btn-chan-search", compact=True, flat=True)
+                                yield Button("⌘ Actions ^P", id="btn-chan-actions", compact=True, flat=True)
+                            with Horizontal(id="pin-bar"):
+                                yield Static("", id="pin-text")
+                                yield Button("p View", id="btn-pin-jump", compact=True, flat=True)
+                                yield Button("✕", id="btn-pin-close", compact=True, flat=True)
+                            yield VerticalScroll(id="chat")
+                            with Horizontal(id="jump-bar"):
+                                yield Button("↓ Jump to latest", id="btn-jump-bottom", compact=True, flat=True)
+                            yield Static(id="typing")
+                            with Vertical(id="composer-wrap"):
+                                with Horizontal(id="mode-row"):
+                                    yield Static(id="mode")
+                                    yield Static("", id="draft-status")
+                                with Horizontal(id="reply-bar"):
+                                    yield Static("", id="reply-text")
+                                    yield Button("✕", id="btn-cancel-reply", compact=True, flat=True)
+                                with Horizontal(id="rec-bar"):
+                                    yield Static("", id="rec-text")
+                                    yield Button(f"{ICONS['send']} Send", id="btn-rec-send", classes="rec-btn", compact=True, flat=True)
+                                    yield Button(f"{ICONS['close']} Cancel", id="btn-rec-cancel", classes="rec-btn", compact=True, flat=True)
+                                with Horizontal(id="composer"):
+                                    yield Button(ICONS["attach"], id="btn-attach", classes="comp-btn", compact=True,
+                                                 tooltip="File & Folder Manager (Ctrl+F)")
+                                    yield Button(ICONS["code"], id="btn-code", classes="comp-btn", compact=True,
+                                                 tooltip="Paste code snippet")
+                                    yield Button("☺", id="btn-emoji", classes="comp-btn", compact=True,
+                                                 tooltip="Send emoji / icon")
+                                    yield Input(placeholder="Message #general...",
+                                                id="input", suggester=Complete(self))
+                                    yield Button("Mic", id="btn-voice", classes="comp-btn comp-mic", compact=True,
+                                                 tooltip="Record voice message (Ctrl+R)")
+                                    yield Button(ICONS["send"], id="btn-send", classes="comp-btn comp-send", compact=True,
+                                                 tooltip="Send message")
+                    yield views.TodayView(id="v-today")
+                    yield views.ReviewView(id="v-review")
+                    yield views.JobsView(id="v-jobs")
+                    yield views.TasksView(id="v-tasks")
+                    yield views.SetupView(id="v-setup")
             yield Footer()
         with Container(id="splash"):
             yield Static(id="splash-card")
@@ -2431,6 +2457,9 @@ class ChatApp(App):
         self.w_typing = self.query_one("#typing", Static)
         self.w_input = self.query_one("#input", Input)
         self.w_splash = self.query_one("#splash")
+        self.apply_density()
+        self.query_one("#nav", views.NavRail).set_active("chat", {})
+        self.set_interval(2.0, self.refresh_workspace_badges)
         try:
             name = (IDENTITY_DIR / "theme").read_text().strip()
             if name in THEMES:
@@ -3590,6 +3619,7 @@ class ChatApp(App):
             if d.get("pinned"):
                 if mid not in self.pinned_mids:
                     self.pinned_mids.append(mid)
+                    self.ws_state.log_incident(f"message #{mid} pinned")
             elif mid in self.pinned_mids:
                 self.pinned_mids.remove(mid)
             self.render_pin_bar()
@@ -4631,6 +4661,106 @@ class ChatApp(App):
             await self.send_group(text)
 
     # ------------------------------------------------------------ actions
+    # ------------------------------------------------------------ workspace views (Today / Review / Jobs / Tasks / Setup)
+    def apply_density(self):
+        self.set_class(self.ws_state.settings.get("density") == "compact", "density-compact")
+
+    def action_show_view(self, name: str):
+        self.show_view(name)
+
+    def show_view(self, name: str):
+        if self.splash_open or len(self.screen_stack) > 1:
+            return
+        if name not in dict(views.VIEWS):
+            return
+        self.current_view = name
+        self.query_one("#views", ContentSwitcher).current = f"v-{name}"
+        if name == "chat":
+            self.w_input.focus()
+        else:
+            view = self.query_one(f"#v-{name}")
+            res = view.refresh_view()
+            if asyncio.iscoroutine(res):
+                self.run_worker(res, exclusive=True, group=f"refresh-{name}")
+            first = {"today": "#needs-list", "review": "#rv-files", "jobs": "#jobs-list",
+                     "tasks": "#col-0", "setup": "#setup-list"}[name]
+            self.call_after_refresh(lambda: self.query_one(first).focus())
+        self.refresh_workspace_badges()
+
+    def refresh_workspace_badges(self):
+        try:
+            badges = {"chat": sum(self.room_unread.values()) + sum(self.dm_unread.values()),
+                      "jobs": len(self.ws_state.failed_jobs()),
+                      "tasks": len(self.ws_state.due_for_me())}
+            self.query_one("#nav", views.NavRail).set_active(self.current_view, badges)
+            if self.current_view == "today":
+                self.query_one("#v-today").refresh_view()
+        except NoMatches:
+            pass
+
+    def action_run_recipe(self, which: str):
+        if self.splash_open or len(self.screen_stack) > 1:
+            return
+        self.show_view("jobs")
+        self.query_one("#v-jobs").run_recipe(which)
+
+    def open_target(self, target: str):
+        kind, _, val = target.partition(":")
+        if kind == "view":
+            self.show_view(val)
+        elif kind == "room":
+            self.show_view("chat")
+            if val != self.current_room:
+                self.run_worker(self.switch_room(val), group="room")
+
+    def on_job_done(self, job: dict):
+        self.ws_state.log_incident(f"job {job['name']} {job['status']} in {job['dur']:.1f}s")
+        if job["status"] == "failed" and self.ws_state.settings.get("alert_failed_jobs") and (self.blurred or self.current_view != "jobs"):
+            notify_desktop("TermChat job failed", f"{job['name']} (exit {job['code']})")
+            self.notify(f"{job['name']} failed · press 4", severity="error")
+        self.refresh_workspace_badges()
+
+    def post_to_room(self, text: str):
+        if not self.joined:
+            self.notify("Not connected to the relay yet. Nothing was sent.", severity="warning")
+            return
+        self.run_worker(self.send_group(text), group="net")
+        self.notify(f"Sent to #{self.current_room}")
+
+    async def share_to_room(self, text: str, ttl: int = 0):
+        if not self.joined:
+            self.notify("Not connected to the relay yet. Nothing was sent.", severity="warning")
+            return
+        await self.send_group(encode_secret(text, ttl) if ttl else text)
+        self.notify(f"Sent to #{self.current_room}")
+
+    async def ask_ai_private(self, question: str, context: str, backend: str, jobs_view):
+        jobs_view.show_ai_answer("thinking…")
+        ans = await self._run_ai_query(question, context, share=False, backend=backend, quiet=True)
+        jobs_view.show_ai_answer(ans or "")
+
+    def standup_draft(self):
+        text = self.query_one("#v-tasks").standup_text()
+
+        def done(res):
+            if res and not res.get("copy_only"):
+                self.run_worker(self.share_to_room("📋 STANDUP\n" + res["text"]), group="net")
+        self.push_screen(views.ShareScreen(f"Send standup to #{self.current_room}?", text, max(0, len(self.online) - 1),
+                                           mask=False, allow_ttl=False, allow_attach=False), done)
+
+    def open_in_editor(self, path: Path, line: int = 1):
+        import shlex
+        import subprocess
+        tpl = self.ws_state.settings.get("editor") or "code -g"
+        try:
+            if "{file}" in tpl:
+                argv = shlex.split(tpl.replace("{file}", shlex.quote(str(path))).replace("{line}", str(line)))
+            else:
+                argv = shlex.split(tpl) + [f"{path}:{line}"]
+            subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        except Exception as e:
+            self.notify(f"Could not open editor ({e}). Setup → Developer → editor", severity="error")
+
     def action_about(self):
         self.push_screen(AboutScreen())
 
@@ -4765,13 +4895,14 @@ class ChatApp(App):
         else:
             self.add_info("WATCH RESULT", [[(msg, "text")]])
 
-    async def _run_ai_query(self, prompt: str, context: str, share: bool = False):
+    async def _run_ai_query(self, prompt: str, context: str, share: bool = False,
+                            backend: str = "auto", quiet: bool = False):
         full_prompt = f"{prompt}\n\nLatest chat context:\n{context}" if context else prompt
 
         def _call_ai() -> str:
             import urllib.request
-            gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-            openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+            gemini_key = os.environ.get("GEMINI_API_KEY", "").strip() if backend in ("auto", "gemini") else ""
+            openai_key = os.environ.get("OPENAI_API_KEY", "").strip() if backend in ("auto", "openai") else ""
             if gemini_key:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}"
                 body = json.dumps({"contents": [{"parts": [{"text": full_prompt}]}]}).encode()
@@ -4798,11 +4929,18 @@ class ChatApp(App):
         try:
             ans = await asyncio.to_thread(_call_ai)
         except Exception as e:
-            self.add_error(f"AI unavailable ({e}). Set GEMINI_API_KEY, OPENAI_API_KEY, or run Ollama locally.")
+            msg = f"AI unavailable ({e}). Set GEMINI_API_KEY, OPENAI_API_KEY, or run Ollama locally."
+            if quiet:
+                return msg
+            self.add_error(msg)
             return
         if not ans:
+            if quiet:
+                return "AI returned an empty response"
             self.add_error("AI returned an empty response")
             return
+        if quiet:
+            return ans
         if share and self.joined:
             await self.send_group(f"🤖 AI ({prompt[:40]}):\n{ans[:3500]}")
         else:
