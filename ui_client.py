@@ -1726,7 +1726,7 @@ Screen { background: $tc-bg; layers: base overlay; }
 #btn-chan-search { min-width: 14; width: auto; height: 1; padding: 0 1; background: transparent;
                    color: $tc-accent; border: none; }
 #btn-chan-search:hover { background: $tc-accent 18%; text-style: bold; }
-#pin-bar { display: none; height: 2; background: $tc-amber 12%; border-left: thick $tc-amber;
+#pin-bar { display: none; height: 2; min-height: 2; width: 100%; background: $tc-amber 12%; border-left: thick $tc-amber;
            border-bottom: solid $tc-edge; padding: 0 2; align-vertical: middle; }
 #pin-bar.show { display: block; }
 #pin-text { width: 1fr; height: 1; color: $tc-amber; }
