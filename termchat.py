@@ -82,7 +82,7 @@ def _check_server_password(ep, password: str):
     """Fetch per-server salt via hello->challenge, compute gkey, and check pw_tag. Returns (ok_or_None, gkey)."""
     import ssl
     from websockets.asyncio.client import connect
-    from crypto import group_key, make_ca_ssl_context, pw_verify_tag
+    from crypto import PROTOCOL, derive_keys, make_ca_ssl_context
 
     async def _probe():
         kw = {}
@@ -94,14 +94,15 @@ def _check_server_password(ep, password: str):
                 ctx.check_hostname = False
                 ctx.verify_mode = ssl.CERT_NONE
                 kw["ssl"] = ctx
-        gkey = group_key(password) if password else None
+        gkey = None
         try:
             async with connect(ep.ws_url, open_timeout=2.0, **kw) as ws:
-                await ws.send(json.dumps({"type": "hello"}))
+                await ws.send(json.dumps({"type": "hello", "v": PROTOCOL}))
                 ch = json.loads(await asyncio.wait_for(ws.recv(), timeout=1.5))
-                if ch.get("type") == "challenge" and password:
-                    gkey = group_key(password, ch.get("salt", ""))
-                await ws.send(json.dumps({"type": "check_pw", "pw_tag": pw_verify_tag(gkey)}))
+                if ch.get("type") != "challenge" or ch.get("v") != PROTOCOL:
+                    return None, None
+                gkey, auth = derive_keys(password, ch.get("salt", ""))
+                await ws.send(json.dumps({"type": "check_pw", "auth": auth}))
                 raw = await asyncio.wait_for(ws.recv(), timeout=1.5)
                 d = json.loads(raw)
                 if d.get("type") == "pw_check":
@@ -186,7 +187,8 @@ def run_notify_daemon():
 
     from cryptography.hazmat.primitives import serialization
     from websockets.asyncio.client import connect
-    from crypto import b64e, dm_key, group_key, load_identity, make_ca_ssl_context, make_dh_proof, pw_verify_tag, unseal
+    from crypto import (PROTOCOL, b64e, derive_keys, dm_key, load_identity, make_ca_ssl_context, make_dh_proof,
+                        open_chat, open_dm)
     from notify import notify_desktop
 
     priv = load_identity(name)
@@ -211,13 +213,15 @@ def run_notify_daemon():
                     kw["ssl"] = ctx
             try:
                 async with connect(ep.ws_url, open_timeout=18 if ep.verify_ca else 6, ping_interval=15, ping_timeout=10, **kw) as ws:
-                    await ws.send(json.dumps({"type": "hello"}))
+                    await ws.send(json.dumps({"type": "hello", "v": PROTOCOL}))
                     ch = json.loads(await asyncio.wait_for(ws.recv(), timeout=4.0))
-                    gkey = group_key(password, ch.get("salt", "")) if password else None
-                    proof = make_dh_proof(priv, ch["srv_pub"], ch["nonce"], name) if ch.get("type") == "challenge" else ""
+                    if ch.get("type") != "challenge" or ch.get("v") != PROTOCOL:
+                        raise RuntimeError("Server version is incompatible")
+                    gkey, auth = derive_keys(password, ch.get("salt", ""))
                     await ws.send(json.dumps({
-                        "type": "join", "name": name, "pub": pub, "proof": proof,
-                        "pw_tag": pw_verify_tag(gkey), "notify_only": True, "since_mid": 999999999,
+                        "type": "join", "name": name, "pub": pub,
+                        "proof": make_dh_proof(priv, ch["srv_pub"], ch["nonce"], name),
+                        "auth": auth, "notify_only": True, "since_mid": 999999999,
                     }))
                     if was_down:
                         notify_desktop("TermChat Connected", f"Internet reached: {ep.display}")
@@ -227,13 +231,14 @@ def run_notify_daemon():
                         d = json.loads(raw)
                         t = d.get("type")
                         if t == "users":
-                            keys.update(d.get("keys", {}))
+                            for u, k in d.get("keys", {}).items():
+                                keys.setdefault(u, k)
                         elif t == "chat" and d.get("name") != name:
                             if time.time() - (d.get("ts") or 0) < 30:
-                                txt = d.get("text", "")
-                                if d.get("ct") and gkey:
+                                txt = "" if gkey else d.get("text", "")
+                                if gkey:
                                     try:
-                                        txt = unseal(gkey, d["ct"])
+                                        txt = open_chat(gkey, d)
                                     except Exception:
                                         txt = "New encrypted message"
                                 notify_desktop(f"#{d.get('room') or 'general'} · {d['name']}", txt[:160])
@@ -241,7 +246,7 @@ def run_notify_daemon():
                             txt = "New private message"
                             if d.get("ct") and d.get("frm") in keys:
                                 try:
-                                    txt = unseal(dm_key(priv, keys[d["frm"]]), d["ct"])
+                                    txt = open_dm(dm_key(priv, keys[d["frm"]]), d)
                                 except Exception:
                                     pass
                             notify_desktop(f"Private DM · {d['frm']}", txt[:160])
