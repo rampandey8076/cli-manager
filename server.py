@@ -40,7 +40,11 @@ from websockets.exceptions import ConnectionClosed
 
 from db import ServerDB
 
-DATA_FILE = Path(os.environ.get("TERMCHAT_DATA", Path(__file__).with_name("termchat_data.json")))
+_DATA_DIR = Path(__file__).resolve().parent
+if "site-packages" in _DATA_DIR.parts:      # installed with pip/pipx: keep data outside the package
+    _DATA_DIR = Path.home() / ".termchat"
+    _DATA_DIR.mkdir(parents=True, exist_ok=True)
+DATA_FILE = Path(os.environ.get("TERMCHAT_DATA", _DATA_DIR / "termchat_data.json"))
 _DB: ServerDB | None = None
 
 
@@ -61,13 +65,13 @@ def _default_salt() -> str:
     return hashlib.sha256(f"termchat-salt-v2:{DATA_FILE.name}".encode()).hexdigest()[:32]
 
 
-def _default_pw_tag() -> str:
+def _default_pw_tag(salt: str | None = None) -> str:
     pw = os.environ.get("TERMCHAT_TEAM_PASSWORD", "")
     if not pw:
         return ""
     from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
-    salt = _default_salt()
-    gkey = Scrypt(salt=f"termchat-team-v2:{salt}".encode(), length=32, n=2**14, r=8, p=1).derive(pw.encode())
+    use_salt = salt if salt is not None else _default_salt()
+    gkey = Scrypt(salt=f"termchat-team-v2:{use_salt}".encode(), length=32, n=2**14, r=8, p=1).derive(pw.encode())
     return hashlib.sha256(b"termchat-pw-verify-v1" + gkey).hexdigest()[:32]
 
 
@@ -120,9 +124,12 @@ def load():
         INBOX.update(d.get("inbox", {}))
         REACTIONS.update(d.get("reactions", {}))
         STATE["next"] = int(d.get("next", 1))
-        STATE["pw_tag"] = str(d.get("pw_tag", ""))
         if d.get("salt"):
             STATE["salt"] = str(d["salt"])
+        if os.environ.get("TERMCHAT_TEAM_PASSWORD", ""):
+            STATE["pw_tag"] = _default_pw_tag(STATE["salt"])
+        else:
+            STATE["pw_tag"] = str(d.get("pw_tag", ""))
         if d.get("locked"):
             STATE["locked"] = True
         BANNED.update(str(u).lower() for u in d.get("banned", []))
@@ -272,6 +279,7 @@ async def handler(ws):
             return
         if not STATE["pw_tag"] and pw_tag:
             STATE["pw_tag"] = pw_tag
+            save()
         if name in BANNED:
             await ws.send(pack(type="error", text=f"'{name}' is banned from this workspace."))
             return

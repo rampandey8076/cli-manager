@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "termchat"
+version = "1.4.0"
+description = "End-to-end encrypted team chat in your terminal"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = ["websockets>=13.0", "textual>=0.80", "cryptography>=42.0", "certifi>=2024.0"]
+
+[project.scripts]
+termchat = "termchat:main"
+
+[tool.setuptools]
+py-modules = ["crypto", "db", "invite", "notify", "server", "termchat", "tunnel", "ui_client", "voice"]
