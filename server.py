@@ -40,7 +40,11 @@ from websockets.exceptions import ConnectionClosed
 
 from db import ServerDB
 
-DATA_FILE = Path(os.environ.get("TERMCHAT_DATA", Path(__file__).with_name("termchat_data.json")))
+_DATA_DIR = Path(__file__).resolve().parent
+if "site-packages" in _DATA_DIR.parts:      # installed with pip/pipx: keep data outside the package
+    _DATA_DIR = Path.home() / ".termchat"
+    _DATA_DIR.mkdir(parents=True, exist_ok=True)
+DATA_FILE = Path(os.environ.get("TERMCHAT_DATA", _DATA_DIR / "termchat_data.json"))
 _DB: ServerDB | None = None
 
 

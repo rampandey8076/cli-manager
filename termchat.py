@@ -433,8 +433,7 @@ def serve(force_public=False):
         print("\nServer stopped.")
 
 
-if __name__ == "__main__":
-    ensure_venv(__file__, required=("websockets", "cryptography", "textual"))
+def main():
     try:
         if len(sys.argv) > 1 and sys.argv[1] == "server":
             serve(force_public=False)
@@ -448,3 +447,8 @@ if __name__ == "__main__":
             join()
     except (KeyboardInterrupt, EOFError):
         print("\nBye!")
+
+
+if __name__ == "__main__":
+    ensure_venv(__file__, required=("websockets", "cryptography", "textual"))
+    main()

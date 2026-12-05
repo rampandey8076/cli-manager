@@ -12,3 +12,4 @@ termchat_data.tmp
 venv/
 __pycache__/
 termchat_data.json
+termchat_data.db

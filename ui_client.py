@@ -264,10 +264,14 @@ THEMES = {
                    faint="#6e7681", accent="#58a6ff", violet="#bc8cff", green="#3fb950", amber="#d29922",
                    red="#f85149", blue="#79c0ff", code="#0d1117", syntax="github-dark",
                    users=["#58a6ff", "#bc8cff", "#3fb950", "#d29922", "#ff7b72", "#79c0ff", "#56d364", "#ffa657"]),
-    "midnight": dict(bg="#0b1020", panel="#111a33", edge="#27324f", text="#e5e7eb", muted="#a3b1c9",
-                     faint="#8190ab", accent="#22d3ee", violet="#a78bfa", green="#34d399", amber="#fbbf24",
-                     red="#f87171", blue="#38bdf8", code="#0d1426", syntax="one-dark",
-                     users=["#38bdf8", "#f472b6", "#a3e635", "#fbbf24", "#c084fc", "#2dd4bf", "#fb923c", "#818cf8"]),
+    "midnight": dict(bg="#0d1117", panel="#161b22", edge="#263a52", text="#e6edf3", muted="#9aa4b2",
+                     faint="#7d8590", accent="#79c0ff", violet="#d2a8ff", green="#9be9a8", amber="#e3b341",
+                     red="#ff7b72", blue="#79c0ff", code="#0d1117", syntax="one-dark",
+                     users=["#9be9a8", "#79c0ff", "#d2a8ff", "#ffa657", "#e3b341", "#2dd4bf", "#ff7b72", "#a5b4fc"]),
+    "sunset": dict(bg="#140f1c", panel="#231a30", edge="#4a323c", text="#f0e8f5", muted="#b3a7bd",
+                   faint="#8d8198", accent="#ffa657", violet="#ff7ba0", green="#a6e3a1", amber="#e3b341",
+                   red="#ff7b72", blue="#79c0ff", code="#140f1c", syntax="one-dark",
+                   users=["#a6e3a1", "#79c0ff", "#d2a8ff", "#ffa657", "#e3b341", "#ff7ba0", "#ff7b72", "#a5b4fc"]),
     "dracula": dict(bg="#1e1f29", panel="#282a36", edge="#44475a", text="#f8f8f2", muted="#c9cde0",
                     faint="#9ea5c4", accent="#8be9fd", violet="#bd93f9", green="#50fa7b", amber="#f1fa8c",
                     red="#ff6e6e", blue="#80bfff", code="#21222c", syntax="dracula",
@@ -276,10 +280,10 @@ THEMES = {
                  faint="#a9b4c8", accent="#88c0d0", violet="#b48ead", green="#a3be8c", amber="#ebcb8b",
                  red="#e08791", blue="#81a1c1", code="#2b303b", syntax="nord",
                  users=["#88c0d0", "#b48ead", "#a3be8c", "#ebcb8b", "#81a1c1", "#d08770", "#8fbcbb", "#e0a3b5"]),
-    "matrix": dict(bg="#000000", panel="#04110a", edge="#0f3d1e", text="#b6ffb6", muted="#6fd16f",
-                   faint="#4fae4f", accent="#00ff66", violet="#b6ff00", green="#00ff66", amber="#e0ff4d",
-                   red="#ff5c5c", blue="#2ecc71", code="#020a05", syntax="monokai",
-                   users=["#00ff66", "#b6ff00", "#4dffa6", "#9dff4d", "#00e0a0", "#7dff7d", "#c8ff4d", "#33ff99"]),
+    "matrix": dict(bg="#06100e", panel="#0f211d", edge="#1d4636", text="#d8f5e8", muted="#93ab9f",
+                   faint="#728a7e", accent="#6ee7a0", violet="#2dd4bf", green="#6ee7a0", amber="#e3b341",
+                   red="#ff7b72", blue="#79c0ff", code="#06100e", syntax="monokai",
+                   users=["#6ee7a0", "#2dd4bf", "#9be9a8", "#e3b341", "#79c0ff", "#b6ff9e", "#ff7b72", "#d2a8ff"]),
     "light": dict(bg="#f6f7fb", panel="#e6e9f3", edge="#bcc3da", text="#1f2937", muted="#475569",
                   faint="#5b677c", accent="#0e7490", violet="#6d28d9", green="#047857", amber="#b45309",
                   red="#b91c1c", blue="#1d4ed8", code="#eef0f7", syntax="default",
@@ -486,18 +490,18 @@ class RoomButton(Button):
 
     def __init__(self, room: str, active: bool = False):
         cls = "room-btn active" if active else "room-btn"
-        lbl = f"> # {room}" if active else f"  # {room}"
+        lbl = f"# {room}"
         super().__init__(lbl, id=f"room-{room}", compact=True, flat=True, classes=cls)
         self.room = room
 
     def set_active(self, active: bool, unread: int = 0):
         self.set_class(active, "active")
         if active:
-            self.label = f"> # {self.room}"
+            self.label = f"# {self.room}"
         elif unread > 0:
-            self.label = Text.assemble((f"  # {self.room:<16}", T["muted"]), (f"{unread}", f"bold {T['amber']}"))
+            self.label = Text.assemble((f"# {self.room}  ", T["muted"]), (f"{unread}", f"bold {T['amber']}"))
         else:
-            self.label = f"  # {self.room}"
+            self.label = f"# {self.room}"
 
 
 class OfflineActionButton(Button):
@@ -1026,7 +1030,7 @@ class EmojiSendScreen(ModalScreen):
     .em-row { width: 1fr; height: auto; align-horizontal: left; margin-bottom: 0; overflow-x: hidden; }
     .em-tile { min-width: 5; width: 5; height: 2; padding: 0; margin: 0 1 0 0;
                background: transparent; color: $tc-text; border: none; content-align: center middle; }
-    .em-tile:hover, .em-tile.sel { background: $tc-accent 26%; border: round $tc-accent; text-style: bold; }
+    .em-tile:hover, .em-tile.sel { background: $tc-accent 40%; border: none; text-style: bold; }
     #em-hint { height: auto; margin-top: 1; border-top: solid $tc-edge; padding-top: 1; color: $tc-faint; }
     #em-foot { height: 1; margin-top: 0; align-horizontal: right; }
     #em-cancel { min-width: 8; width: auto; height: 1; padding: 0 1; border: none;
@@ -1363,13 +1367,13 @@ class AttachMenuScreen(ModalScreen):
 
     BINDINGS = [Binding("escape", "cancel", "Close")]
     CSS = """
-    AttachMenuScreen { align: left bottom; background: black 45%; padding: 0 0 4 2; }
+    AttachMenuScreen { align: center middle; background: black 65%; }
     #att-card { width: 44; max-width: 94%; height: auto; background: $tc-panel;
                 border: round $tc-accent; padding: 1 1; }
-    .att-item { width: 1fr; height: 1; padding: 0 1; margin-bottom: 1;
+    .att-item { width: 1fr; height: 1; padding: 0 1; margin-bottom: 0;
                 background: transparent; color: $tc-text; border: none; content-align: left middle; }
     .att-item:hover, .att-item:focus { background: $tc-accent 20%; color: $tc-accent; text-style: bold; }
-    #att-hint { height: auto; border-top: solid $tc-edge; padding: 1 1 0 1; color: $tc-faint; }
+    #att-hint { height: auto; margin-top: 1; padding: 0 1; color: $tc-faint; }
     """
 
     def compose(self) -> ComposeResult:
@@ -1592,7 +1596,7 @@ class AboutScreen(ModalScreen):
         p(f"  ◆ Click {ICONS['attach']} (or press Ctrl+F) to open the File & Folder Manager and send files or zipped folders.")
         p("  ◆ /code file.py or </> button shares code with syntax highlighting.")
         p("  ◆ Offline? Private messages wait on the server, still encrypted, until the person returns.")
-        p("  ◆ Auto-reconnect, typing indicators, voice notes (Ctrl+R), search (Ctrl+K), 7 themes (Ctrl+T).")
+        p("  ◆ Auto-reconnect, typing indicators, voice notes (Ctrl+R), search (Ctrl+K), 8 themes (Ctrl+T).")
         h("COMMANDS & SHORTCUTS")
         for k, v in [("hello team", "message everyone  (hey @ekta = mention)"),
                      ("@ekta hi", "private message (Tab or click a name in TEAM)"),
@@ -1722,7 +1726,7 @@ Screen { background: $tc-bg; layers: base overlay; }
 #btn-chan-search { min-width: 14; width: auto; height: 1; padding: 0 1; background: transparent;
                    color: $tc-accent; border: none; }
 #btn-chan-search:hover { background: $tc-accent 18%; text-style: bold; }
-#pin-bar { display: none; height: 2; background: $tc-amber 12%; border-left: thick $tc-amber;
+#pin-bar { display: none; height: 2; min-height: 2; width: 100%; background: $tc-amber 12%; border-left: thick $tc-amber;
            border-bottom: solid $tc-edge; padding: 0 2; align-vertical: middle; }
 #pin-bar.show { display: block; }
 #pin-text { width: 1fr; height: 1; color: $tc-amber; }
@@ -1846,6 +1850,53 @@ Footer .footer-key--description { color: $tc-muted; background: $tc-panel; }
 #splash { layer: overlay; width: 100%; height: 100%; background: $tc-bg; align: center middle; }
 #splash-card { width: 70; max-width: 96%; height: auto; padding: 1 3; border: round $tc-edge;
                background: $tc-panel; text-align: center; }
+/* ---- design: termchat-tui ---- */
+#topbar { height: 1; border: none; background: $tc-panel; padding: 0 1; }
+.pill { margin-left: 1; }
+.pill.info { background: $tc-bg; color: $tc-text; }
+
+#side { width: 30; background: $tc-bg; border-right: solid $tc-edge; padding: 1 0 0 0; }
+.room-btn { text-align: left; content-align: left middle; border: none; padding: 0; }
+.room-btn:hover { background: $tc-green 10%; color: $tc-text; }
+.room-btn.active { background: $tc-green 20%; color: $tc-green; text-style: bold; }
+#btn-offline { text-align: left; }
+#side-bottom { background: $tc-bg; padding: 0; }
+#side-btns { height: 3; margin-bottom: 0; }
+.side-act { min-width: 11; height: 3; border: none; background: $tc-panel; color: $tc-text; text-style: bold; }
+.side-act:hover { border: none; background: $tc-accent 25%; color: $tc-accent; }
+#side-footer { border-top: solid $tc-edge; }
+
+#chan-bar { height: 1; border: none; background: $tc-panel; }
+#btn-chan-actions { min-width: 14; width: auto; height: 1; padding: 0 1; margin-left: 1;
+                    background: transparent; color: $tc-accent; border: none; }
+#btn-chan-actions:hover { background: $tc-accent 18%; }
+#pin-bar { height: 1; margin: 1 2 0 2; padding: 0 1; border: none; background: $tc-amber 12%; }
+
+.row.right { align-horizontal: left; }
+.b { width: 1fr; max-width: 100%; padding: 0 1; margin-bottom: 1; }
+.b.has-code { width: 1fr; }
+.b.theirs { background: transparent; border: none; border-left: thick $tc-accent 40%; }
+.b.mine { background: transparent; border: none; border-left: thick $tc-amber 70%; }
+.b.private.theirs, .b.private.mine { background: $tc-violet 14%; border: none; border-left: thick $tc-violet; }
+.b.mention, .b.highlight { background: $tc-amber 12%; border: none; border-left: thick $tc-amber; padding: 0 1; }
+.b.locked, .b.err { background: $tc-red 10%; border: none; border-left: thick $tc-red; padding: 0 1; }
+.b.info { background: $tc-panel; border: none; border-left: thick $tc-amber; }
+.b.file { width: 1fr; background: transparent; border: none; border-left: thick $tc-accent 40%; }
+.b.welcome { width: 74; max-width: 94%; padding: 1 3; }
+.react-pills { margin-top: 0; }
+.react-pill { background: transparent; color: $tc-accent; }
+
+#composer-wrap { background: $tc-bg; border: none; padding: 0 2; }
+#mode-row, #reply-bar { background: $tc-bg; padding: 0; }
+.comp-btn { min-width: 6; border: none; background: $tc-panel; color: $tc-text; text-style: bold; }
+.comp-btn:hover { border: none; background: $tc-accent 25%; color: $tc-accent; }
+.comp-btn:focus { border: none; background: $tc-panel; color: $tc-accent; }
+.comp-mic.recording { border: none; background: $tc-red; color: $tc-bg; }
+.comp-send, .comp-send:hover, .comp-send:focus { border: none; background: $tc-accent; color: $tc-bg; }
+#input { border: tall $tc-edge; background: $tc-panel; }
+#input:focus { border: tall $tc-accent; }
+#input.mode-private { border: tall $tc-violet; }
+#input.mode-cmd { border: tall $tc-amber; }
 """
 
 
@@ -1901,6 +1952,23 @@ class JoinApp(App):
     Footer { background: $tc-bg; border-top: dashed $tc-edge; }
     Footer .footer-key--key { color: $tc-text; background: $tc-bg; text-style: bold; }
     Footer .footer-key--description { color: $tc-muted; background: $tc-bg; }
+    #join-top { height: 1; border: none; background: $tc-panel; }
+    #join-badge { display: none; }
+    #join-wrap { padding: 1 2; }
+    #join-outer { width: 70; }
+    #join-card { background: $tc-bg; border: round $tc-accent 50%; border-title-color: $tc-green; padding: 1 3; }
+    .join-input { background: $tc-panel; color: $tc-text; border: none; border-left: thick $tc-edge; }
+    .join-input:focus { border-left: thick $tc-accent; }
+    .roomy .join-input { height: 3; border: tall $tc-panel; }
+    .roomy .join-input:focus { border: tall $tc-accent; }
+    .roomy #join-submit, .roomy #join-host { height: 3; }
+    #join-submit { background: $tc-green; color: $tc-bg; }
+    #join-submit:hover { background: $tc-green 80%; }
+    #join-host { background: $tc-panel; color: $tc-text; }
+    #join-submit:focus, #join-host:focus { text-style: bold reverse; }
+    Footer { background: $tc-panel; border: none; }
+    Footer .footer-key--key { color: $tc-accent; background: $tc-panel; }
+    Footer .footer-key--description { background: $tc-panel; }
     """
 
     def get_css_variables(self):
@@ -1953,8 +2021,8 @@ class JoinApp(App):
                     yield Static("Used to encrypt your group conversations.", classes="join-hint")
                     yield Static("", id="join-err")
                     with Horizontal(id="join-actions"):
-                        yield Button(Text("[ Join workspace ]", style=f"bold {T['bg']}"), id="join-submit", compact=True, flat=True)
-                        yield Button(Text("[ Host a workspace ]", style=T["text"]), id="join-host", compact=True, flat=True)
+                        yield Button(Text("Join workspace", style=f"bold {T['bg']}"), id="join-submit", compact=True, flat=True)
+                        yield Button(Text("Host a workspace", style=T["text"]), id="join-host", compact=True, flat=True)
                 yield Static("Server and name are remembered. Passwords are not.", id="join-note")
         yield Footer()
 
@@ -1973,6 +2041,10 @@ class JoinApp(App):
         inp = self.query_one(target, Input)
         inp.focus()
         inp.cursor_position = len(inp.value)
+
+    def on_resize(self, event):
+        # tall inputs only when the terminal has room; small terminals keep the compact form
+        self.screen.set_class(event.size.height >= 44, "roomy")
 
     def _show_error(self, msg: str):
         err = self.query_one("#join-err", Static)
@@ -2030,6 +2102,12 @@ class JoinApp(App):
         if not name or " " in name:
             self._show_error("Display name is required and cannot contain spaces.")
             self.query_one("#join-name", Input).focus()
+            return
+        if not pw and not getattr(self, "_blank_pw_ok", False):
+            self._blank_pw_ok = True
+            self._show_error("No password: group messages will not be protected by a team secret. "
+                             "Press Join again to continue anyway.")
+            self.query_one("#join-pw", Input).focus()
             return
         self.exit({"action": "join", "ep": ep, "name": name, "password": pw})
 
@@ -2287,7 +2365,8 @@ class ChatApp(App):
                 with Vertical(id="main"):
                     with Horizontal(id="chan-bar"):
                         yield Static(id="chan-info")
-                        yield Button("Ctrl+K Search", id="btn-chan-search", compact=True, flat=True)
+                        yield Button("⌕ Search ^K", id="btn-chan-search", compact=True, flat=True)
+                        yield Button("⌘ Actions ^P", id="btn-chan-actions", compact=True, flat=True)
                     with Horizontal(id="pin-bar"):
                         yield Static("", id="pin-text")
                         yield Button("p View", id="btn-pin-jump", compact=True, flat=True)
@@ -2312,7 +2391,7 @@ class ChatApp(App):
                                          tooltip="File & Folder Manager (Ctrl+F)")
                             yield Button(ICONS["code"], id="btn-code", classes="comp-btn", compact=True,
                                          tooltip="Paste code snippet")
-                            yield Button(ICONS["emoji"], id="btn-emoji", classes="comp-btn", compact=True,
+                            yield Button("☺", id="btn-emoji", classes="comp-btn", compact=True,
                                          tooltip="Send emoji / icon")
                             yield Input(placeholder="Message #general...",
                                         id="input", suggester=Complete(self))
@@ -4138,6 +4217,8 @@ class ChatApp(App):
             self.w_chat.scroll_end(animate=False)
             if not self.splash_open:
                 self.w_input.focus()
+        elif bid == "btn-chan-actions":
+            self.action_command_palette()
         elif bid == "btn-chan-search":
             self.action_search_chat()
         elif bid == "btn-side-invite":
@@ -4151,6 +4232,9 @@ class ChatApp(App):
 
     async def on_input_submitted(self, event: Input.Submitted):
         val = event.value
+        if val.strip() and not val.strip().startswith("/") and not self.joined:
+            self.add_error("Not sent: you are disconnected. Your draft is kept; press Enter after reconnecting.")
+            return
         event.input.value = ""
         await self.submit_text(val)
 
@@ -4359,6 +4443,21 @@ class ChatApp(App):
                 await self.send_snippet(title, "bash", out)
             else:
                 self.add_info(title.upper(), [[(line, "text")] for line in out.splitlines()[:12]])
+        elif cmd == "/mentions":
+            self.action_search_chat(f"@{self.username}")
+        elif cmd in ("/poll", "/todo"):
+            items = [x.strip() for x in arg.split("|") if x.strip()]
+            if cmd == "/poll" and len(items) < 3:
+                self.add_error("Usage: /poll Question | option 1 | option 2")
+            elif not items:
+                self.add_error("Usage: /todo first task | second task")
+            elif not self.joined:
+                self.add_error("Not connected yet")
+            elif cmd == "/poll":
+                options = "\n".join(f"  {n}. {o}" for n, o in enumerate(items[1:], 1))
+                await self.send_group(f"POLL: {items[0]}\n{options}\nReply with your option number.")
+            else:
+                await self.send_group("TO-DO\n" + "\n".join(f"  [ ] {t}" for t in items))
         elif cmd == "/theme":
             if arg.lower() in THEMES:
                 self.run_worker(self.apply_theme(arg.lower()), group="theme", exclusive=True)
