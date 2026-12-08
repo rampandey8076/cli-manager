@@ -31,7 +31,7 @@ from crypto import IDENTITY_DIR
 T: dict = {}            # live theme colors, assigned by ui_client (same dict object, mutated in place)
 MASK = "••••••••"
 VIEWS = [("today", "Today"), ("chat", "Chat"), ("review", "Review"),
-         ("jobs", "Jobs"), ("tasks", "Tasks"), ("setup", "Setup")]
+         ("jobs", "Testing"), ("tasks", "Tasks"), ("setup", "Setup")]
 MAX_SHARE_LINES = 40
 
 
@@ -145,19 +145,19 @@ def detect_project() -> dict:
             "commit": git("rev-parse", "--short", "HEAD").strip(), "tests": tests or "none"}
 
 
-def collect_diff() -> dict:
-    """Working-tree changes vs HEAD: files with +/- counts and per-file patches."""
-    info = {"files": [], "patches": {}, "branch": "-", "commit": ""}
+def collect_diff(base: str = "HEAD") -> dict:
+    """Changes vs `base` (HEAD for working tree, or main...HEAD for PR/branch): files with +/- counts and patches."""
+    info = {"files": [], "patches": {}, "branch": "-", "commit": "", "base": base}
     proj = detect_project()
     info["branch"], info["commit"] = proj["branch"], proj["commit"]
-    stat = git("diff", "HEAD", "--numstat")
+    stat = git("diff", base, "--numstat")
     for ln in stat.splitlines()[:40]:
         parts = ln.split("\t")
         if len(parts) == 3:
             a = int(parts[0]) if parts[0].isdigit() else 0
             d = int(parts[1]) if parts[1].isdigit() else 0
             info["files"].append((parts[2], a, d))
-            info["patches"][parts[2]] = git("diff", "HEAD", "--no-color", "-U3", "--", parts[2])
+            info["patches"][parts[2]] = git("diff", base, "--no-color", "-U3", "--", parts[2])
     return info
 
 
@@ -214,9 +214,216 @@ def comment_message(path: str, rows: list[dict], idx: int, text: str, context: i
     return f"💬 {span} · {lang}{note}\n```{lang}:{lo}\n{body}\n```\n→ line {target}: {text}"
 
 
+def comment_for_file_line(path: str, line_no: int, text: str, end_line: int | None = None, context: int = 2) -> str:
+    """Format a review comment for a file line or line range (e.g. 1..10) as a chat code block."""
+    p = Path(path)
+    lang = LANG_BY_EXT.get(p.suffix.lower(), "text")
+    lines: list[str] = []
+    if p.is_file():
+        try:
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+    if lines:
+        start = max(1, min(line_no, len(lines)))
+        if end_line is not None and end_line >= start:
+            lo = start
+            hi = min(len(lines), end_line)
+            label = f"lines {lo}-{hi}" if hi != lo else f"line {lo}"
+        else:
+            lo = max(1, start - context)
+            hi = min(len(lines), start + context)
+            label = f"line {start}"
+        body = "\n".join(lines[lo - 1: hi])
+        span = f"{path}:{lo}-{hi}" if hi != lo else f"{path}:{lo}"
+        return f"💬 {span} · {lang}\n```{lang}:{lo}\n{body}\n```\n→ {label}: {text}"
+    if end_line is not None and end_line >= line_no:
+        return f"💬 {path}:{line_no}-{end_line} · {lang}\n→ lines {line_no}-{end_line}: {text}"
+    return f"💬 {path}:{line_no} · {lang}\n→ line {line_no}: {text}"
+
+
 def first_changed_line(patch: str) -> int:
     m = re.search(r"^@@ -\d+(?:,\d+)? \+(\d+)", patch, re.M)
     return int(m.group(1)) if m else 1
+
+
+USER_PALETTE = [
+    ("Cyan", "#38bdf8"),
+    ("Emerald", "#34d399"),
+    ("Amber", "#fbbf24"),
+    ("Violet", "#a78bfa"),
+    ("Rose", "#fb7185"),
+    ("Sky", "#60a5fa"),
+    ("Lime", "#a3e635"),
+    ("Orange", "#fb923c"),
+]
+
+
+def user_color_for(user: str, kind: str = "task", custom: dict | None = None) -> str:
+    """Return custom chat/task color for a contributor, or a deterministic distinct color."""
+    key = (user or "").strip().lower()
+    if custom and isinstance(custom.get(key), dict) and custom[key].get(kind):
+        return custom[key][kind]
+    palette = T.get("users") or [c for _, c in USER_PALETTE]
+    if not key:
+        return palette[0]
+    offset = 1 if kind == "task" else 0
+    return palette[(sum(map(ord, key)) + offset) % len(palette)]
+
+
+def _blend_hex(fg_hex: str, bg_hex: str, factor: float = 0.22) -> str:
+    """Blend two #rrggbb hex colors for readable background color-coding."""
+    try:
+        fg = tuple(int(fg_hex.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+        bg = tuple(int(bg_hex.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+        r, g, b = (int(bg[i] + (fg[i] - bg[i]) * factor) for i in range(3))
+        return f"#{r:02x}{g:02x}{b:02x}"
+    except Exception:
+        return bg_hex
+
+
+def _contrast_fg(hex_col: str) -> str:
+    """Return high-contrast dark or light foreground hex for a given background color."""
+    try:
+        r, g, b = (int(hex_col.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+        lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+        return "#0b1018" if lum > 0.55 else "#ffffff"
+    except Exception:
+        return "#ffffff"
+
+
+def detect_project_languages(root: Path | None = None) -> list[str]:
+    """Detect programming languages used in the current project directory."""
+    base = root or Path.cwd()
+    langs: list[str] = []
+    skip = {".git", "venv", ".venv", "node_modules", "__pycache__", "dist", "build", ".idea"}
+    exts: set[str] = set()
+    try:
+        for p in base.iterdir():
+            if p.name in skip:
+                continue
+            if p.is_file():
+                exts.add(p.suffix.lower())
+            elif p.is_dir():
+                for sub in list(p.iterdir())[:40]:
+                    if sub.is_file():
+                        exts.add(sub.suffix.lower())
+    except OSError:
+        pass
+    if ".py" in exts or (base / "pyproject.toml").exists() or (base / "requirements.txt").exists():
+        langs.append("Python")
+    if ".js" in exts or ".ts" in exts or (base / "package.json").exists():
+        langs.append("JavaScript")
+    if ".java" in exts or (base / "pom.xml").exists() or (base / "build.gradle").exists():
+        langs.append("Java")
+    if ".go" in exts or (base / "go.mod").exists():
+        langs.append("Go")
+    if ".rs" in exts or (base / "Cargo.toml").exists():
+        langs.append("Rust")
+    return langs or ["Unknown"]
+
+
+def detect_test_suites(root: Path | None = None) -> list[dict]:
+    """Detect available Python, Java, and JavaScript test commands in the project."""
+    base = root or Path.cwd()
+    suites: list[dict] = []
+
+    # Python
+    py_files = (base / "tests").exists() or any(base.glob("test_*.py")) or any(base.glob("*_test.py"))
+    has_pytest = (base / "pytest.ini").exists() or (base / "conftest.py").exists()
+    if not has_pytest and (base / "pyproject.toml").exists():
+        try:
+            has_pytest = "pytest" in (base / "pyproject.toml").read_text(encoding="utf-8", errors="ignore").lower()
+        except OSError:
+            pass
+    if has_pytest:
+        suites.append({"lang": "python", "label": "Python (pytest)", "cmd": f"{shlex.quote(sys.executable)} -m pytest -q"})
+    elif py_files:
+        target = "-s tests -v" if (base / "tests").is_dir() else "-v"
+        suites.append({"lang": "python", "label": "Python (unittest)", "cmd": f"{shlex.quote(sys.executable)} -m unittest discover {target}"})
+
+    # Java
+    if (base / "pom.xml").exists():
+        suites.append({"lang": "java", "label": "Java (Maven)", "cmd": "mvn test"})
+    elif (base / "build.gradle").exists() or (base / "build.gradle.kts").exists():
+        gradle = "./gradlew" if (base / "gradlew").exists() else "gradle"
+        suites.append({"lang": "java", "label": "Java (Gradle)", "cmd": f"{gradle} test"})
+    else:
+        java_tests = list(base.glob("*Test.java")) + list(base.glob("src/test/**/*.java"))
+        if java_tests:
+            files = " ".join(shlex.quote(str(p.relative_to(base))) for p in java_tests[:10])
+            suites.append({"lang": "java", "label": "Java (javac)", "cmd": f"javac {files}"})
+
+    # JavaScript
+    pkg_json = base / "package.json"
+    if pkg_json.exists():
+        try:
+            pkg = json.loads(pkg_json.read_text(encoding="utf-8", errors="ignore"))
+            scripts = pkg.get("scripts") or {}
+            if "test" in scripts and "no test specified" not in str(scripts["test"]).lower():
+                suites.append({"lang": "javascript", "label": "JavaScript (npm test)", "cmd": "npm test"})
+        except Exception:
+            pass
+    if not any(s["lang"] == "javascript" for s in suites):
+        js_tests = (
+            list(base.glob("*.test.js"))
+            + list(base.glob("*.spec.js"))
+            + list(base.glob("*.test.mjs"))
+            + list(base.glob("tests/*.test.js"))
+        )
+        if js_tests:
+            files = " ".join(shlex.quote(str(p.relative_to(base))) for p in js_tests[:20])
+            suites.append({"lang": "javascript", "label": "JavaScript (node --test)", "cmd": f"node --test {files}"})
+
+    return suites
+
+
+def summarize_test_output(lang: str, output: str, exit_code: int | None) -> dict:
+    """Parse test runner output into passed/failed/skipped counts and overall status."""
+    passed = failed = skipped = 0
+    if exit_code is None:
+        return {"passed": 0, "failed": 0, "skipped": 0, "all_passed": False, "summary": "● Running tests…"}
+
+    # unittest: "Ran 41 tests in 18.8s" + "OK" or "FAILED (failures=1, errors=2)"
+    m_uni = re.search(r"Ran\s+(\d+)\s+tests?\s+in\s+[\d.]+s", output)
+    if m_uni:
+        total = int(m_uni.group(1))
+        m_fail = re.search(r"failures=(\d+)", output)
+        m_err = re.search(r"errors=(\d+)", output)
+        m_skip = re.search(r"skipped=(\d+)", output)
+        failed = (int(m_fail.group(1)) if m_fail else 0) + (int(m_err.group(1)) if m_err else 0)
+        skipped = int(m_skip.group(1)) if m_skip else 0
+        passed = max(0, total - failed - skipped)
+    else:
+        # pytest / jest / vitest / node --test / maven
+        m_mvn = re.search(r"Tests run:\s*(\d+),\s*Failures:\s*(\d+),\s*Errors:\s*(\d+)(?:,\s*Skipped:\s*(\d+))?", output)
+        if m_mvn:
+            total = int(m_mvn.group(1))
+            failed = int(m_mvn.group(2)) + int(m_mvn.group(3))
+            skipped = int(m_mvn.group(4) or 0)
+            passed = max(0, total - failed - skipped)
+        else:
+            m_p = re.search(r"(\d+)\s+passed", output, re.I) or re.search(r"(?:^|\s)pass\s+(\d+)", output, re.M | re.I)
+            m_f = re.search(r"(\d+)\s+failed", output, re.I) or re.search(r"(?:^|\s)fail\s+(\d+)", output, re.M | re.I)
+            m_s = re.search(r"(\d+)\s+skipped", output, re.I)
+            if m_p:
+                passed = int(m_p.group(1))
+            if m_f:
+                failed = int(m_f.group(1))
+            if m_s:
+                skipped = int(m_s.group(1))
+
+    all_ok = (exit_code == 0) and (failed == 0)
+    counts = []
+    if passed:
+        counts.append(f"{passed} passed")
+    if failed:
+        counts.append(f"{failed} failed")
+    if skipped:
+        counts.append(f"{skipped} skipped")
+    detail = ", ".join(counts) if counts else (f"exit {exit_code}")
+    prefix = "✔ ALL TESTS PASSED" if all_ok else "✖ TESTS FAILED"
+    return {"passed": passed, "failed": failed, "skipped": skipped, "all_passed": all_ok, "summary": f"{prefix} ({detail})"}
 
 
 # --------------------------------------------------------------------------- persistent state
@@ -231,12 +438,13 @@ class Workspace:
         self.defaults = {"test_cmd": test_cmd, "lint_cmd": "ruff check .",
                          "relay_cmd": "python termchat.py server", "editor": "code -g",
                          "mask_secrets": True, "density": "comfortable", "alert_failed_jobs": True,
-                         "ai_backend": "local"}
+                         "ai_backend": "local", "user_colors": {}}
         self.settings = {**self.defaults, **self._load("workspace_settings.json", {})}
         safe = re.sub(r"[^a-z0-9_-]", "_", user.lower())
         self._tasks_file = f"workspace_tasks_{safe}.json"
         data = self._load(self._tasks_file, {})
         self.tasks: list[dict] = data.get("items", [])
+        self._merge_project_task_file()
         self.next_id: int = int(data.get("next", 1 + max([t.get("id", 0) for t in self.tasks] or [0])))
         self.incident: dict | None = data.get("incident")
         self.jobs: list[dict] = []
@@ -262,6 +470,74 @@ class Workspace:
 
     def save_tasks(self):
         self._write(self._tasks_file, {"items": self.tasks, "next": self.next_id, "incident": self.incident})
+        dot_task = Path.cwd() / ".task"
+        if dot_task.exists():
+            try:
+                dot_task.write_text(json.dumps({"items": self.tasks}, indent=2), encoding="utf-8")
+            except OSError:
+                pass
+
+    def _merge_project_task_file(self):
+        """Load shared tasks from project-local `.task` (JSON or `@owner | title` lines) if present."""
+        dot_task = Path.cwd() / ".task"
+        if not dot_task.is_file():
+            return
+        try:
+            raw = dot_task.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            return
+        if not raw:
+            return
+        seen = {(t.get("owner", ""), t.get("title", "")) for t in self.tasks}
+        next_id = 1 + max([t.get("id", 0) for t in self.tasks] or [0])
+        if raw.startswith("{") or raw.startswith("["):
+            try:
+                parsed = json.loads(raw)
+                items = parsed.get("items", []) if isinstance(parsed, dict) else parsed
+                for it in items:
+                    if isinstance(it, dict) and it.get("title"):
+                        key = (it.get("owner", self.user), it["title"])
+                        if key not in seen:
+                            seen.add(key)
+                            self.tasks.append({
+                                "id": int(it.get("id") or next_id),
+                                "title": str(it["title"]),
+                                "owner": str(it.get("owner") or self.user).lower(),
+                                "due": str(it.get("due") or ""),
+                                "col": int(it.get("col", 0)),
+                                "thread": str(it.get("thread") or ""),
+                            })
+                            next_id += 1
+                return
+            except Exception:
+                pass
+        for ln in raw.splitlines():
+            ln = ln.strip()
+            if not ln or ln.startswith("#"):
+                continue
+            p = parse_task_text(ln)
+            if p["title"]:
+                owner = (p["owner"] or self.user).lower()
+                if (owner, p["title"]) not in seen:
+                    seen.add((owner, p["title"]))
+                    self.tasks.append({"id": next_id, "title": p["title"], "owner": owner,
+                                       "due": p["due"], "col": 0, "thread": ""})
+                    next_id += 1
+
+    def get_user_color(self, user: str, kind: str = "task") -> str:
+        return user_color_for(user, kind, self.settings.get("user_colors"))
+
+    def set_user_color(self, user: str, chat_color: str = "", task_color: str = ""):
+        key = (user or self.user).strip().lower()
+        colors = dict(self.settings.get("user_colors") or {})
+        entry = dict(colors.get(key) or {})
+        if chat_color:
+            entry["chat"] = chat_color
+        if task_color:
+            entry["task"] = task_color
+        colors[key] = entry
+        self.settings["user_colors"] = colors
+        self.save_settings()
 
     # -- tasks
     def add_task(self, title: str, owner: str = "", due: str = "", col_: int = 0, thread: str = "") -> dict:
@@ -525,6 +801,250 @@ class AskAIScreen(ModalScreen):
         self.dismiss(None)
 
 
+class ColorAssignScreen(ModalScreen):
+    """Assign custom Chat Box and Task Box colors for yourself or any contributor."""
+    BINDINGS = [Binding("escape", "cancel", "Close")]
+    CSS = """
+    ColorAssignScreen { align: center middle; background: black 70%; }
+    #col-card { width: 64; max-width: 94%; height: auto; padding: 1 2; background: $tc-panel; border: round $tc-accent; }
+    #col-title { text-style: bold; color: $tc-accent; margin-bottom: 1; }
+    #col-user, #col-chat, #col-task { margin-bottom: 1; background: $tc-bg; color: $tc-text; border: round $tc-edge; }
+    #col-swatches { height: 3; margin-bottom: 1; }
+    .col-swatch { min-width: 7; width: auto; height: 3; margin-right: 1; border: none;
+                  border-top: tall #ffffff 25%; border-bottom: tall #000000 40%; text-style: bold; }
+    #col-mode { height: 3; margin-bottom: 1; background: #1f2226; color: $tc-text; border: none;
+                border-top: tall #ffffff 18%; border-bottom: tall #000000 40%; text-style: bold; }
+    #col-btns { height: 3; }
+    #col-btns Button { margin-right: 1; min-width: 14; height: 3; border: none;
+                      border-top: tall #ffffff 18%; border-bottom: tall #000000 40%;
+                      background: #1f2226; color: $tc-text; text-style: bold; }
+    #col-btns Button:hover { background: #2c3138; }
+    #col-save { background: #0178d4; color: #ffffff; border-top: tall #60b8ff; border-bottom: tall #004578; }
+    #col-save:hover { background: #1a88e0; }
+    """
+
+    def __init__(self, target_user: str, chat_hex: str, task_hex: str):
+        super().__init__()
+        self.target_user = target_user
+        self.chat_hex = chat_hex
+        self.task_hex = task_hex
+        self.active_target = "chat"
+
+    def compose(self):
+        with Vertical(id="col-card"):
+            yield Static("🎨 ASSIGN CHAT & TASK BACKGROUND COLORS", id="col-title")
+            yield Static("Contributor username:", classes="sec-title")
+            yield Input(value=self.target_user, placeholder="username", id="col-user")
+            yield Button("Swatch Target: Chat Background (click to switch)", id="col-mode", compact=True)
+            with Horizontal(id="col-swatches"):
+                for idx, (name, hx) in enumerate(USER_PALETTE):
+                    btn = Button(name, id=f"sw-{idx}", classes="col-swatch", compact=True)
+                    btn.styles.background = hx
+                    btn.styles.color = _contrast_fg(hx)
+                    yield btn
+            yield Static("Chat background color (hex, e.g. #38bdf8):", classes="sec-title")
+            yield Input(value=self.chat_hex, placeholder="#38bdf8", id="col-chat")
+            yield Static("Task background color (hex, e.g. #34d399):", classes="sec-title")
+            yield Input(value=self.task_hex, placeholder="#34d399", id="col-task")
+            with Horizontal(id="col-btns"):
+                yield Button("Save Colors", id="col-save", variant="primary")
+                yield Button("Cancel", id="col-cancel")
+
+    def on_button_pressed(self, event: Button.Pressed):
+        event.stop()
+        bid = event.button.id or ""
+        if bid == "col-mode":
+            self.active_target = "task" if self.active_target == "chat" else "chat"
+            lbl = "Chat Background" if self.active_target == "chat" else "Task Background"
+            self.query_one("#col-mode", Button).label = f"Swatch Target: {lbl} (click to switch)"
+        elif bid.startswith("sw-"):
+            _, hx = USER_PALETTE[int(bid[3:])]
+            target_id = "#col-chat" if self.active_target == "chat" else "#col-task"
+            self.query_one(target_id, Input).value = hx
+        elif bid == "col-save":
+            user = self.query_one("#col-user", Input).value.strip().lstrip("@").lower() or self.target_user
+            chat_c = self.query_one("#col-chat", Input).value.strip()
+            task_c = self.query_one("#col-task", Input).value.strip()
+            self.dismiss((user, chat_c, task_c))
+        else:
+            self.dismiss(None)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
+class ReviewLineScreen(ModalScreen):
+    """Pick a file + line number and send a code review comment directly to chat."""
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    CSS = """
+    ReviewLineScreen { align: center middle; background: black 70%; }
+    #rvl-card { width: 72; max-width: 94%; height: auto; padding: 1 2; background: $tc-panel; border: round $tc-accent; }
+    #rvl-title { text-style: bold; color: $tc-accent; margin-bottom: 1; }
+    #rvl-file, #rvl-line, #rvl-end, #rvl-msg { margin-bottom: 1; background: $tc-bg; color: $tc-text; border: round $tc-edge; }
+    #rvl-range { height: auto; margin-bottom: 0; }
+    .rvl-col { width: 1fr; margin-right: 1; }
+    #rvl-btns { height: 3; }
+    #rvl-btns Button { margin-right: 1; min-width: 14; height: 3; border: none;
+                       border-top: tall #ffffff 18%; border-bottom: tall #000000 40%;
+                       background: #1f2226; color: $tc-text; text-style: bold; }
+    #rvl-btns Button:hover { background: #2c3138; }
+    #rvl-send { background: #0178d4; color: #ffffff; border-top: tall #60b8ff; border-bottom: tall #004578; }
+    #rvl-send:hover { background: #1a88e0; }
+    """
+
+    def __init__(self, path: str, line_no: int = 1, end_line: int | None = None):
+        super().__init__()
+        self.path = path
+        self.line_no = line_no
+        self.end_line = end_line
+
+    def compose(self):
+        with Vertical(id="rvl-card"):
+            yield Static("💬 REVIEW LINE / RANGE → SEND TO CHAT", id="rvl-title")
+            yield Static("File path:", classes="sec-title")
+            yield Input(value=self.path, placeholder="e.g. ui_client.py", id="rvl-file")
+            with Horizontal(id="rvl-range"):
+                with Vertical(classes="rvl-col"):
+                    yield Static("From line (or range e.g. 1-10):", classes="sec-title")
+                    yield Input(value=str(self.line_no), placeholder="1", id="rvl-line")
+                with Vertical(classes="rvl-col"):
+                    yield Static("To line (optional):", classes="sec-title")
+                    yield Input(value=str(self.end_line) if self.end_line else "", placeholder="10", id="rvl-end")
+            yield Static("Review comment:", classes="sec-title")
+            yield Input(placeholder="What should change or be checked on these lines?", id="rvl-msg")
+            with Horizontal(id="rvl-btns"):
+                yield Button("Send to Chat", id="rvl-send", variant="primary")
+                yield Button("Cancel", id="rvl-cancel")
+
+    def on_mount(self):
+        self.query_one("#rvl-msg", Input).focus()
+
+    def on_button_pressed(self, event: Button.Pressed):
+        event.stop()
+        if event.button.id == "rvl-send":
+            self._submit()
+        else:
+            self.dismiss(None)
+
+    def on_input_submitted(self, event: Input.Submitted):
+        event.stop()
+        self._submit()
+
+    def _submit(self):
+        path = self.query_one("#rvl-file", Input).value.strip()
+        raw_start = self.query_one("#rvl-line", Input).value.strip()
+        raw_end = self.query_one("#rvl-end", Input).value.strip()
+        msg = self.query_one("#rvl-msg", Input).value.strip()
+        m_range = re.match(r"^(\d+)\s*[-:]\s*(\d+)$", raw_start)
+        if m_range:
+            start_no, end_no = int(m_range.group(1)), int(m_range.group(2))
+        elif raw_start.isdigit():
+            start_no = int(raw_start)
+            if raw_end:
+                if not raw_end.isdigit() or int(raw_end) < start_no:
+                    self.app.notify("End line must be >= start line.", severity="warning")
+                    return
+                end_no = int(raw_end)
+            else:
+                end_no = None
+        else:
+            self.app.notify("Enter a valid start line (e.g. 1) or range (e.g. 1-10).", severity="warning")
+            return
+        if not path or start_no < 1:
+            self.app.notify("Enter a valid file path and positive line number.", severity="warning")
+            return
+        if not msg:
+            self.app.notify("Enter a review comment.", severity="warning")
+            self.query_one("#rvl-msg", Input).focus()
+            return
+        self.dismiss((path, start_no, end_no, msg))
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
+class TestSetupScreen(ModalScreen):
+    """Ask which programming language is used and how the project should be tested (e.g. npm run test)."""
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    CSS = """
+    TestSetupScreen { align: center middle; background: black 70%; }
+    #ts-card { width: 76; max-width: 94%; height: auto; padding: 1 2; background: $tc-panel; border: round $tc-accent; }
+    #ts-title { text-style: bold; color: $tc-accent; margin-bottom: 1; }
+    #ts-detected { color: $tc-muted; margin-bottom: 1; }
+    #ts-langs { height: 3; margin-bottom: 1; }
+    .ts-lang { min-width: 12; width: auto; height: 3; margin-right: 1; border: none;
+               border-top: tall #ffffff 18%; border-bottom: tall #000000 40%;
+               background: #1f2226; color: $tc-text; text-style: bold; }
+    .ts-lang.active { background: #0178d4; color: #ffffff; border-top: tall #60b8ff; border-bottom: tall #004578; }
+    #ts-cmd { margin-bottom: 1; background: $tc-bg; color: $tc-text; border: round $tc-edge; }
+    #ts-btns { height: 3; }
+    #ts-btns Button { margin-right: 1; min-width: 14; height: 3; border: none;
+                      border-top: tall #ffffff 18%; border-bottom: tall #000000 40%;
+                      background: #1f2226; color: $tc-text; text-style: bold; }
+    #ts-btns Button:hover { background: #2c3138; }
+    #ts-run { background: #0178d4; color: #ffffff; border-top: tall #60b8ff; border-bottom: tall #004578; }
+    #ts-run:hover { background: #1a88e0; }
+    """
+    PRESETS = {
+        "python": "python -m unittest discover -s tests -v",
+        "javascript": "npm run test",
+        "java": "mvn test",
+        "go": "go test ./...",
+    }
+
+    def __init__(self, detected_langs: list[str], current_cmd: str = ""):
+        super().__init__()
+        self.detected_langs = detected_langs
+        self.selected_lang = (detected_langs[0].lower() if detected_langs and detected_langs[0].lower() in self.PRESETS else "python")
+        self.current_cmd = current_cmd or self.PRESETS.get(self.selected_lang, "npm run test")
+
+    def compose(self):
+        with Vertical(id="ts-card"):
+            yield Static("🧪 CONFIGURE PROJECT TESTING", id="ts-title")
+            yield Static(f"Detected in project: {', '.join(self.detected_langs)}", id="ts-detected")
+            yield Static("Which programming language do you use in this project?", classes="sec-title")
+            with Horizontal(id="ts-langs"):
+                for key, label in (("python", "Python"), ("javascript", "JavaScript"), ("java", "Java"), ("go", "Go")):
+                    cls = "ts-lang active" if key == self.selected_lang else "ts-lang"
+                    yield Button(label, id=f"tsl-{key}", classes=cls, compact=True)
+            yield Static("How should it be tested? (e.g. `npm run test`, `pytest`, `mvn test`)", classes="sec-title")
+            yield Input(value=self.current_cmd, placeholder="npm run test", id="ts-cmd")
+            with Horizontal(id="ts-btns"):
+                yield Button("Save & Run Tests", id="ts-run", variant="primary")
+                yield Button("Cancel", id="ts-cancel")
+
+    def on_mount(self):
+        self.query_one("#ts-cmd", Input).focus()
+
+    def on_button_pressed(self, event: Button.Pressed):
+        event.stop()
+        bid = event.button.id or ""
+        if bid.startswith("tsl-"):
+            lang = bid[4:]
+            self.selected_lang = lang
+            for k in ("python", "javascript", "java", "go"):
+                self.query_one(f"#tsl-{k}", Button).set_classes("ts-lang active" if k == lang else "ts-lang")
+            self.query_one("#ts-cmd", Input).value = self.PRESETS.get(lang, "")
+        elif bid == "ts-run":
+            self._submit()
+        else:
+            self.dismiss(None)
+
+    def on_input_submitted(self, event: Input.Submitted):
+        event.stop()
+        self._submit()
+
+    def _submit(self):
+        cmd = self.query_one("#ts-cmd", Input).value.strip()
+        if not cmd:
+            self.app.notify("Enter a test command (e.g. npm run test).", severity="warning")
+            return
+        self.dismiss((self.selected_lang, cmd))
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
 # --------------------------------------------------------------------------- nav rail
 class NavRail(Vertical):
     def compose(self):
@@ -672,6 +1192,7 @@ class TodayView(Vertical):
 class ReviewView(Vertical):
     BINDINGS = [Binding("a", "approve", "Approve"), Binding("q", "changes", "Request changes"),
                 Binding("y", "copy_patch", "Copy patch"), Binding("m", "comment", "Comment"),
+                Binding("b", "toggle_base", "Toggle base"),
                 Binding("o", "open_editor", "Open in editor"), Binding("right_square_bracket", "next_file", "Next"),
                 Binding("left_square_bracket", "prev_file", "Prev")]
 
@@ -679,6 +1200,7 @@ class ReviewView(Vertical):
         super().__init__(**kw)
         self.current: str | None = None
         self.rows: list[dict] = []
+        self.diff_base: str = "HEAD"
 
     def compose(self):
         with Horizontal(id="rv-body"):
@@ -691,13 +1213,15 @@ class ReviewView(Vertical):
                 yield OptionList(id="rv-diff")
                 with Horizontal(id="rv-btns"):
                     yield Button("a Approve", id="rv-approve", compact=True)
+                    yield Button("m Review Line → Chat", id="rv-line", compact=True)
+                    yield Button("b Base: HEAD", id="rv-base", compact=True)
                     yield Button("q Request changes", id="rv-changes", compact=True)
                     yield Button("y Copy patch", id="rv-copy", compact=True)
         yield hint("Enter open file · ↑↓ pick a line · m comment on that line · ] next file · [ previous · o open in editor")
 
     async def refresh_view(self):
         ws = self.app.ws_state
-        ws.diff = await asyncio.to_thread(collect_diff)
+        ws.diff = await asyncio.to_thread(collect_diff, self.diff_base)
         fl = self.query_one("#rv-files", OptionList)
         fl.clear_options()
         for path, a, d in ws.diff["files"]:
@@ -708,19 +1232,34 @@ class ReviewView(Vertical):
             fl.highlighted = [f[0] for f in ws.diff["files"]].index(keep)
         else:
             self.current = None
-            self.query_one("#rv-head", Static).update(head_text("No local changes", ws.diff["branch"]))
+            self.query_one("#rv-head", Static).update(head_text(f"No changes vs {self.diff_base}", ws.diff["branch"]))
             self.rows = []
             dl = self.query_one("#rv-diff", OptionList)
             dl.clear_options()
-            dl.add_option(Option(Text("Nothing to review. Edit something, or use /git diff to share a diff.", style=col("muted")), disabled=True))
-        self.query_one("#rv-reviewers", Static).update(Text.assemble(
-            ("REVIEWERS\n", f"bold {col('muted')}"), (f"you {ws.review_state}", col("text"))))
+            dl.add_option(Option(Text("Nothing to review. Edit something, or press b to switch Base (HEAD / Branch).", style=col("muted")), disabled=True))
+        self.render_reviewers()
+
+    def render_reviewers(self):
+        ws = self.app.ws_state
+        rv_txt = Text()
+        rv_txt.append("REVIEWERS & ACTIVITY\n", style=f"bold {col('muted')}")
+        rv_txt.append(f"● you · {ws.review_state}", style=col("text"))
+        if self.current:
+            rv_txt.append(f" · {self.current}", style=col("faint"))
+        rv_txt.append("\n")
+        for peer, info in sorted(getattr(self.app, "peer_reviews", {}).items()):
+            f_lbl = f" · reviewing {info['file']}" if info.get("file") else ""
+            st_lbl = info.get("state") or "active"
+            p_col = ws.get_user_color(peer, "chat")
+            rv_txt.append("● ", style=f"bold {p_col}")
+            rv_txt.append(f"{peer} · {st_lbl}{f_lbl}\n", style=col("text"))
+        self.query_one("#rv-reviewers", Static).update(rv_txt)
 
     def show_file(self, path: str):
         ws = self.app.ws_state
         self.current = path
         patch = ws.diff["patches"].get(path, "")
-        self.query_one("#rv-head", Static).update(head_text(path, f"{ws.diff['branch']} @ {ws.diff['commit']}"))
+        self.query_one("#rv-head", Static).update(head_text(path, f"{ws.diff['branch']} @ {ws.diff['commit']} · base {self.diff_base}"))
         self.rows = parse_diff_rows(patch)[:1500]
         dl = self.query_one("#rv-diff", OptionList)
         dl.clear_options()
@@ -738,6 +1277,9 @@ class ReviewView(Vertical):
             dl.add_option(Option(label, id=str(i)))
         if self.rows:
             dl.highlighted = first if first is not None else 0
+        self.render_reviewers()
+        if hasattr(self.app, "sync_review_to_room"):
+            self.app.sync_review_to_room(path, ws.review_state)
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted):
         if event.option_list.id == "rv-files" and event.option_id:
@@ -820,15 +1362,45 @@ class ReviewView(Vertical):
                 self.app.ws_state.diff["patches"].get(self.current, ""))
             self.app.open_in_editor(Path(self.current), line)
 
+    def action_review_line(self):
+        idx = self._cursor_row()
+        default_path = self.current or ""
+        default_line = (row_line(self.rows[idx]) if idx is not None else None) or 1
+
+        def done(res):
+            if not res:
+                return
+            path, start_no, end_no, text = res
+            if path == self.current and (end_no is None or end_no == start_no):
+                matched = next((i for i, r in enumerate(self.rows) if row_line(r) == start_no), None)
+                if matched is not None:
+                    self.app.post_to_room(comment_message(path, self.rows, matched, text))
+                    return
+            self.app.post_to_room(comment_for_file_line(path, start_no, text, end_line=end_no))
+
+        self.app.push_screen(ReviewLineScreen(default_path, default_line), done)
+
+    def action_toggle_base(self):
+        if self.diff_base == "HEAD":
+            has_origin_main = bool(git("rev-parse", "--verify", "origin/main").strip())
+            self.diff_base = "origin/main...HEAD" if has_origin_main else "main...HEAD"
+            self.query_one("#rv-base", Button).label = "b Base: Branch"
+        else:
+            self.diff_base = "HEAD"
+            self.query_one("#rv-base", Button).label = "b Base: HEAD"
+        self.run_worker(self.refresh_view(), exclusive=True, group="rv")
+
     def on_button_pressed(self, event: Button.Pressed):
         event.stop()
-        {"rv-approve": self.action_approve, "rv-changes": self.action_changes,
+        {"rv-approve": self.action_approve, "rv-line": self.action_review_line,
+         "rv-base": self.action_toggle_base, "rv-changes": self.action_changes,
          "rv-copy": self.action_copy_patch}.get(event.button.id or "", lambda: None)()
 
 
 # --------------------------------------------------------------------------- Jobs
 class JobsView(Vertical):
-    BINDINGS = [Binding("r", "rerun", "Rerun"), Binding("s", "share", "Share"), Binding("i", "ask_ai", "Ask AI"),
+    BINDINGS = [Binding("r", "rerun", "Rerun"), Binding("t", "configure_test", "Set test cmd"),
+                Binding("s", "share", "Share"), Binding("i", "ask_ai", "Ask AI"),
                 Binding("x", "stop", "Stop"), Binding("f", "filter", "Filter"), Binding("n", "next_error", "Next error"),
                 Binding("c", "copy", "Copy"), Binding("o", "open_editor", "Open in editor")]
 
@@ -841,11 +1413,16 @@ class JobsView(Vertical):
     def compose(self):
         with Horizontal(id="jobs-body"):
             with Vertical(id="jobs-left"):
-                yield Static("Jobs · run on your machine only", classes="sec-title")
+                yield Static("Testing · Language & Runner", classes="sec-title")
+                yield Static(id="jobs-langs")
+                yield Button("⚙ Set Language / Test Cmd…", id="test-configure", compact=True)
                 yield OptionList(id="jobs-list")
                 yield Static(id="jobs-recipes")
             with Vertical(id="jobs-right"):
                 yield Static(id="job-head", classes="view-head")
+                with Horizontal(id="test-lang-bar"):
+                    yield Button("▶ All Tests", id="test-all", compact=True)
+                yield Static(id="job-summary")
                 with VerticalScroll(id="job-scroll"):
                     yield Static(id="job-out")
                 yield Static(id="job-jump")
@@ -853,7 +1430,7 @@ class JobsView(Vertical):
                     yield Button("r Rerun", id="job-rerun", compact=True)
                     yield Button("s Share…", id="job-share", compact=True)
                     yield Button("i Ask AI…", id="job-ai", compact=True)
-        yield hint("x stop · f filter output · n next error · c copy · o open in editor · F5 test · F6 lint · F7 relay")
+        yield hint("▶ Run All / Python / Java / JS · r rerun · s share · x stop · f errors · n next error · F5 test")
 
     # -- running
     def run_recipe(self, which: str):
@@ -927,19 +1504,27 @@ class JobsView(Vertical):
         if job:
             jl.highlighted = [j["id"] for j in ws.jobs].index(job["id"])
         s = ws.settings
+        langs = detect_project_languages()
+        self.query_one("#jobs-langs", Static).update(Text.assemble(
+            ("Languages: ", f"bold {col('muted')}"), (", ".join(langs), f"bold {col('accent')}")))
         self.query_one("#jobs-recipes", Static).update(Text.assemble(
             ("SAVED RECIPES\n", f"bold {col('muted')}"),
             (f"F5 test  {s['test_cmd'] or '(not set)'}\n", col("text")),
             (f"F6 lint  {s['lint_cmd'] or '(not set)'}\n", col("text")),
             (f"F7 relay {s['relay_cmd'] or '(not set)'}", col("text"))))
         head, out, jump = self.query_one("#job-head", Static), self.query_one("#job-out", Static), self.query_one("#job-jump", Static)
+        summary_w = self.query_one("#job-summary", Static)
         if not job:
-            head.update(head_text("No jobs yet", "press F5 to run your tests"))
+            head.update(head_text("No test runs yet", "click Python / Java / JS / All Tests or press F5"))
+            summary_w.update(Text("Ready to verify Python, Java, and JavaScript test suites.", style=col("faint")))
             out.update("")
             jump.update("")
             return
         code = "" if job["code"] is None else f" · exit {job['code']}"
         head.update(head_text(job["cmd"], f"{job['status']}{code}"))
+        s_info = summarize_test_output(job.get("name", ""), "\n".join(job["out"]), job["code"])
+        s_col = col("amber") if job["code"] is None else (col("green") if s_info["all_passed"] else col("red"))
+        summary_w.update(Text(s_info["summary"], style=f"bold {s_col}"))
         lines = job["out"]
         if self.errors_only:
             lines = [ln for ln in lines if re.search(r"error|fail|traceback|exception|✖", ln, re.I)]
@@ -1091,9 +1676,41 @@ class JobsView(Vertical):
         t.append(answer + "\n", style=col("text"))
         out.update(t)
 
+    def run_all_tests(self):
+        suites = detect_test_suites()
+        if not suites:
+            cmd = self.app.ws_state.settings.get("test_cmd")
+            if cmd:
+                self.start_job("test", cmd)
+            else:
+                self.app.notify("No Python, Java, or JavaScript test suite detected.", severity="warning")
+            return
+        for s in suites:
+            self.start_job(s["label"], s["cmd"])
+
+    def action_configure_test(self):
+        langs = detect_project_languages()
+        cur = self.app.ws_state.settings.get("test_cmd", "")
+
+        def done(res):
+            if not res:
+                return
+            lang, cmd = res
+            self.app.ws_state.settings["test_cmd"] = cmd
+            self.app.ws_state.save_settings()
+            self.start_job(f"{lang}-test", cmd)
+
+        self.app.push_screen(TestSetupScreen(langs, cur), done)
+
     def on_button_pressed(self, event: Button.Pressed):
         event.stop()
-        {"job-rerun": self.action_rerun, "job-share": self.action_share, "job-ai": self.action_ask_ai}.get(event.button.id or "", lambda: None)()
+        bid = event.button.id or ""
+        if bid == "test-configure":
+            self.action_configure_test()
+        elif bid == "test-all":
+            self.run_all_tests()
+        else:
+            {"job-rerun": self.action_rerun, "job-share": self.action_share, "job-ai": self.action_ask_ai}.get(bid, lambda: None)()
 
 
 # --------------------------------------------------------------------------- Tasks
@@ -1103,8 +1720,8 @@ COLS = ["TODO", "DOING", "DONE"]
 class TasksView(Vertical):
     BINDINGS = [Binding("n", "new", "New"), Binding("left", "move(-1)", "Move left", show=False),
                 Binding("right", "move(1)", "Move right", show=False), Binding("a", "assign", "Assign"),
-                Binding("d", "delete", "Delete"), Binding("i", "incident", "Incident mode"),
-                Binding("s", "standup", "Standup draft")]
+                Binding("c", "colors", "Colors"), Binding("d", "delete", "Delete"),
+                Binding("i", "incident", "Incident mode"), Binding("s", "standup", "Standup draft")]
 
     def compose(self):
         yield Static(id="incident-bar")
@@ -1112,7 +1729,7 @@ class TasksView(Vertical):
             for i, name in enumerate(COLS):
                 yield OptionList(id=f"col-{i}", classes="kcol")
         yield Static(id="standup-box")
-        yield hint("n new · ← → move card · a assign · d delete · Enter edit · i incident mode · s send standup · tasks are saved on this computer")
+        yield hint("n new · ← → move · a assign · c colors (chat/task) · d delete · Enter edit · s standup · syncs .task")
 
     def on_mount(self):
         self.set_interval(1.0, self._tick)
@@ -1139,10 +1756,19 @@ class TasksView(Vertical):
             ol.border_title = f"{COLS[ci]} · {len(cards)}"
             ol.clear_options()
             for t in cards:
-                sub = " · ".join(x for x in (t.get("owner", ""), due_label(t.get("due", ""))) if x)
-                label = Text.assemble((f"#{t['id']} {t['title']}\n", col("text")), (sub, col("faint")))
+                owner = t.get("owner", "") or ws.user
+                owner_col = ws.get_user_color(owner, "task")
+                bg_tint = _blend_hex(owner_col, col("bg", "#0d1117"), 0.34)
+                badge_fg = _contrast_fg(owner_col)
+                due_txt = due_label(t.get("due", ""))
+                label = Text.assemble(
+                    (f" {owner} ", f"bold {badge_fg} on {owner_col}"),
+                    (f" #{t['id']} {t['title']} ", f"bold {col('text')} on {bg_tint}"),
+                )
+                if due_txt:
+                    label.append(f"\n {due_txt} ", style=f"{col('faint')} on {bg_tint}")
                 if t.get("thread"):
-                    label.append(f"\nfrom {t['thread']}", style=col("accent"))
+                    label.append(f"\n from {t['thread']} ", style=f"{col('accent')} on {bg_tint}")
                 ol.add_option(Option(label, id=str(t["id"])))
             if focus_id is not None:
                 for idx, t in enumerate(cards):
@@ -1180,6 +1806,7 @@ class TasksView(Vertical):
                 p = parse_task_text(raw)
                 if p["title"]:
                     t = ws.add_task(p["title"], p["owner"], p["due"])
+                    self.app.sync_tasks_to_room()
                     self.refresh_view(t["id"])
         self.app.push_screen(PromptScreen("New task", "title  [@owner]  [due:today|tomorrow|YYYY-MM-DD]"), done)
 
@@ -1191,6 +1818,7 @@ class TasksView(Vertical):
                 t["col"] = new
                 self.app.ws_state.log_incident(f"task #{t['id']} → {COLS[new].lower()}: {t['title']}")
                 self.app.ws_state.save_tasks()
+                self.app.sync_tasks_to_room()
                 self.refresh_view(t["id"])
 
     def action_assign(self):
@@ -1202,8 +1830,12 @@ class TasksView(Vertical):
             if name:
                 t["owner"] = name.lstrip("@").lower()
                 self.app.ws_state.save_tasks()
+                self.app.sync_tasks_to_room()
                 self.refresh_view(t["id"])
         self.app.push_screen(PromptScreen(f"Assign #{t['id']}", f"People online: {', '.join(sorted(self.app.online)) or 'nobody'}", t.get("owner", "")), done)
+
+    def action_colors(self):
+        self.app.action_assign_colors()
 
     def action_edit(self):
         t, _ = self._selected()
@@ -1371,21 +2003,37 @@ TodayView, ReviewView, JobsView, TasksView, SetupView { height: 100%; background
 #today-grid { grid-size: 2 2; grid-gutter: 1; height: 1fr; margin-bottom: 1; }
 #rv-body, #jobs-body { height: 1fr; margin-bottom: 1; }
 #rv-left, #jobs-left { width: 34; border-right: solid $tc-edge; padding-right: 1; }
+#jobs-langs { height: auto; padding: 0 1; margin-bottom: 1; }
+#test-configure { width: 100%; height: 3; margin-bottom: 1; background: #0178d4; color: #ffffff;
+                  border: none; border-top: tall #60b8ff; border-bottom: tall #004578; text-style: bold; }
+#test-configure:hover { background: #1a88e0; }
 #rv-files, #jobs-list { height: 1fr; background: $tc-bg; border: none; }
 #rv-reviewers, #jobs-recipes { height: auto; padding: 1; border-top: solid $tc-edge; }
 #rv-right, #jobs-right { width: 1fr; padding-left: 1; }
 #job-scroll { height: 1fr; background: $tc-code; border: round $tc-edge; padding: 0 1; }
+#test-lang-bar { height: 3; margin-bottom: 1; }
+#test-lang-bar Button { margin-right: 1; min-width: 11; height: 3; background: #1f2226; color: $tc-text;
+                        border: none; border-top: tall #ffffff 18%; border-bottom: tall #000000 40%; text-style: bold; }
+#test-lang-bar Button:hover { background: #0178d4; color: #ffffff; border-top: tall #60b8ff; border-bottom: tall #004578; }
+#job-summary { height: 1; padding: 0 1; margin-bottom: 1; }
 #rv-diff { height: 1fr; background: $tc-code; border: round $tc-edge; }
 #job-jump { height: 1; margin: 0 0 1 0; }
 #rv-btns, #job-btns { height: 3; margin-top: 1; }
-#rv-btns Button, #job-btns Button { margin-right: 1; min-width: 12; background: $tc-panel; color: $tc-text; border: none; }
-#rv-approve { background: $tc-green; color: $tc-bg; text-style: bold; }
-#job-rerun { background: $tc-accent; color: $tc-bg; text-style: bold; }
+#rv-btns Button, #job-btns Button { margin-right: 1; min-width: 12; height: 3; background: #1f2226; color: $tc-text;
+                                    border: none; border-top: tall #ffffff 18%; border-bottom: tall #000000 40%; text-style: bold; }
+#rv-btns Button:hover, #job-btns Button:hover { background: #2c3138; }
+#rv-approve, #job-rerun { background: #0178d4; color: #ffffff; border-top: tall #60b8ff; border-bottom: tall #004578; }
+#rv-approve:hover, #job-rerun:hover { background: #1a88e0; }
 #incident-bar { height: 1; background: $tc-red 20%; color: $tc-text; padding: 0 1; margin-bottom: 1; display: none; }
 #kanban { height: 1fr; }
 .kcol { width: 1fr; height: 100%; border: round $tc-edge; margin-right: 1; background: $tc-bg; }
 .kcol:focus { border: round $tc-accent; }
 #standup-box { height: auto; border: round $tc-edge; padding: 0 1; margin: 1 0 2 0; }
 #setup-list { height: 1fr; background: $tc-bg; border: round $tc-edge; margin-bottom: 1; }
+#sh-btns Button, #ai-btns Button { height: 3; background: #1f2226; color: $tc-text; border: none;
+                                   border-top: tall #ffffff 18%; border-bottom: tall #000000 40%; text-style: bold; }
+#sh-btns Button:hover, #ai-btns Button:hover { background: #2c3138; }
+#sh-send, #ai-go { background: #0178d4; color: #ffffff; border-top: tall #60b8ff; border-bottom: tall #004578; }
+#sh-send:hover, #ai-go:hover { background: #1a88e0; }
 .density-compact .b { margin-bottom: 0; }
 """

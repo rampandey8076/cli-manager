@@ -18,20 +18,35 @@ from pathlib import Path
 from invite import encode_invite, ensure_venv, lan_ip, parse_address
 
 CONFIG = Path.home() / ".termchat.json"      # remembers server address + name (never the password)
+LOCAL_CONFIG_NAME = ".termchat.json"
 # Set this once after deploying (e.g. "wss://termchat-relay.onrender.com") so teammates only enter name + password:
 DEFAULT_SERVER_URL = os.environ.get("TERMCHAT_SERVER", "wss://termchat-relay.onrender.com")
 
 
-def load():
+def _local_config() -> Path:
+    return Path.cwd() / LOCAL_CONFIG_NAME
+
+
+def _read_json(path: Path) -> dict:
     try:
-        return json.loads(CONFIG.read_text())
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
 
+def load():
+    data = _read_json(CONFIG)
+    local = _local_config()
+    if local.exists():
+        data.update(_read_json(local))
+    return data
+
+
 def save(data):
+    target = _local_config() if _local_config().exists() else CONFIG
     try:
-        CONFIG.write_text(json.dumps(data))
+        target.write_text(json.dumps(data, indent=2))
     except OSError:
         pass
 
@@ -438,12 +453,48 @@ def serve(force_public=False):
         print("\nServer stopped.")
 
 
+def init_project(root: Path | None = None) -> dict:
+    """Scaffold project-local .termchat.json and .task for team collaboration."""
+    base = root or Path.cwd()
+    cfg_path = base / LOCAL_CONFIG_NAME
+    task_path = base / ".task"
+    existing = _read_json(cfg_path)
+    test_cmd = existing.get("test_cmd", "")
+    if not test_cmd:
+        if (base / "package.json").exists():
+            test_cmd = "npm run test"
+        elif (base / "pom.xml").exists():
+            test_cmd = "mvn test"
+        elif (base / "tests").is_dir():
+            test_cmd = "python -m unittest discover -s tests -v"
+        elif any(base.glob("test_*.py")):
+            test_cmd = "pytest -q"
+    cfg = {
+        "server": existing.get("server") or DEFAULT_SERVER_URL,
+        "room": existing.get("room") or "general",
+        "test_cmd": test_cmd,
+    }
+    if existing.get("name"):
+        cfg["name"] = existing["name"]
+    cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    if not task_path.exists():
+        task_path.write_text(json.dumps({"items": []}, indent=2) + "\n", encoding="utf-8")
+    return cfg
+
+
 def main():
     try:
         if len(sys.argv) > 1 and sys.argv[1] == "server":
             serve(force_public=False)
         elif len(sys.argv) > 1 and sys.argv[1] == "public":
             serve(force_public=True)
+        elif len(sys.argv) > 1 and sys.argv[1] == "init":
+            cfg = init_project()
+            print(f"Initialized TermChat in {Path.cwd()} (.termchat.json + .task)")
+            print(f"  server   : {cfg['server']}")
+            print(f"  room     : #{cfg['room']}")
+            if cfg.get("test_cmd"):
+                print(f"  test_cmd : {cfg['test_cmd']}")
         elif len(sys.argv) > 1 and sys.argv[1] in ("--notify", "notify"):
             run_notify_daemon()
         elif len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):

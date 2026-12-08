@@ -15,4 +15,4 @@ dependencies = ["websockets>=13.0", "textual>=0.80", "cryptography>=42.0", "cert
 termchat = "termchat:main"
 
 [tool.setuptools]
-py-modules = ["crypto", "db", "invite", "notify", "server", "termchat", "tunnel", "ui_client", "voice"]
+py-modules = ["crypto", "db", "invite", "notify", "server", "termchat", "tunnel", "ui_client", "views", "voice"]
