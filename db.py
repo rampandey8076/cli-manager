@@ -52,6 +52,9 @@ class ServerDB:
         except Exception:
             pass
 
+    def __del__(self):
+        self.close()
+
     def load_all(self, legacy_json: Path | None = None) -> dict:
         cur = self.conn.cursor()
         meta = dict(cur.execute("SELECT k, v FROM meta").fetchall())
@@ -194,11 +197,8 @@ class ClientDB:
         except Exception:
             pass
 
-    def close(self):
-        try:
-            self.conn.close()
-        except Exception:
-            pass
+    def __del__(self):
+        self.close()
 
     def load_state(self, legacy_json: Path | None = None) -> dict:
         cur = self.conn.cursor()

@@ -715,5 +715,231 @@ class VoiceAndIconTests(unittest.TestCase):
         asyncio.run(_run())
 
 
+class GitAndProjectIntegrationTests(unittest.TestCase):
+    def test_git_repo_info_detects_repo_and_non_repo(self):
+        info = ui_client.git_repo_info(Path(__file__).resolve().parent.parent)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["name"], "cli-manager")
+        self.assertTrue(info["branch"])
+        self.assertIn("cli-manager:", info["short"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(ui_client.git_repo_info(Path(tmp)))
+
+    def test_local_termchat_json_overrides_global_config(self):
+        import termchat
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            global_cfg = tmp_path / "global.json"
+            global_cfg.write_text(json.dumps({"name": "alice", "server": "wss://global.example"}))
+            proj_dir = tmp_path / "my-repo"
+            proj_dir.mkdir()
+            (proj_dir / ".termchat.json").write_text(json.dumps({"server": "ws://127.0.0.1:8765"}))
+
+            old_cfg = termchat.CONFIG
+            old_cwd = Path.cwd()
+            try:
+                termchat.CONFIG = global_cfg
+                os.chdir(proj_dir)
+                loaded = termchat.load()
+                self.assertEqual(loaded["name"], "alice")
+                self.assertEqual(loaded["server"], "ws://127.0.0.1:8765")
+
+                loaded["room"] = "dev"
+                termchat.save(loaded)
+                saved_local = json.loads((proj_dir / ".termchat.json").read_text())
+                self.assertEqual(saved_local["room"], "dev")
+            finally:
+                os.chdir(old_cwd)
+                termchat.CONFIG = old_cfg
+
+    def test_ctrl_g_opens_git_workspace_modal(self):
+        async def _run():
+            with tempfile.TemporaryDirectory() as tmp:
+                old_id_dir = ui_client.IDENTITY_DIR
+                ui_client.IDENTITY_DIR = Path(tmp)
+                try:
+                    app = ui_client.ChatApp("127.0.0.1", 1, "tester", "pw", scheme="ws", verify_ca=False)
+                    app._connect_loop = lambda: asyncio.sleep(0)
+                    async with app.run_test(size=(120, 40)) as pilot:
+                        await pilot.pause(0.15)
+                        app.splash_open = False
+                        app.w_splash.display = False
+                        await pilot.press("ctrl+g")
+                        await pilot.pause(0.2)
+                        self.assertIsInstance(app.screen, ui_client.GitScreen)
+                        self.assertIsNotNone(app.screen.query_one("#git-share"))
+                        self.assertIsNotNone(app.screen.query_one("#gtab-github"))
+                        await pilot.press("escape")
+                        await pilot.pause(0.1)
+                        self.assertNotIsInstance(app.screen, ui_client.GitScreen)
+                finally:
+                    ui_client.IDENTITY_DIR = old_id_dir
+
+        asyncio.run(_run())
+
+    def test_testing_view_multi_language_detection_and_summary(self):
+        import views
+
+        self.assertEqual(dict(views.VIEWS)["jobs"], "Testing")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "test_app.py").write_text("import unittest\n")
+            (root / "pom.xml").write_text("<project/>")
+            (root / "package.json").write_text(json.dumps({"scripts": {"test": "node --test"}}))
+            suites = views.detect_test_suites(root)
+            langs = {s["lang"] for s in suites}
+            self.assertEqual(langs, {"python", "java", "javascript"})
+
+        s_py = views.summarize_test_output("python", "Ran 12 tests in 0.40s\n\nOK", 0)
+        self.assertTrue(s_py["all_passed"])
+        self.assertEqual(s_py["passed"], 12)
+
+        s_java = views.summarize_test_output("java", "Tests run: 5, Failures: 1, Errors: 0, Skipped: 1", 1)
+        self.assertFalse(s_java["all_passed"])
+        self.assertEqual(s_java["passed"], 3)
+        self.assertEqual(s_java["failed"], 1)
+
+        s_js = views.summarize_test_output("javascript", "pass 4\nfail 0", 0)
+        self.assertTrue(s_js["all_passed"])
+        self.assertEqual(s_js["passed"], 4)
+
+    def test_dot_task_and_per_user_chat_task_colors(self):
+        import views
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".task").write_text(
+                json.dumps({"items": [
+                    {"id": 10, "title": "Fix auth", "owner": "alice", "col": 0},
+                    {"id": 11, "title": "Review PR", "owner": "bob", "col": 1},
+                ]})
+            )
+            old_id = views.IDENTITY_DIR
+            old_cwd = Path.cwd()
+            try:
+                views.IDENTITY_DIR = root / ".id"
+                os.chdir(root)
+                ws = views.Workspace("aaradhya")
+                owners = {t["owner"] for t in ws.tasks}
+                self.assertEqual(owners, {"alice", "bob"})
+                ws.set_user_color("aaradhya", chat_color="#38bdf8", task_color="#34d399")
+                self.assertEqual(ws.get_user_color("aaradhya", "chat"), "#38bdf8")
+                self.assertEqual(ws.get_user_color("aaradhya", "task"), "#34d399")
+                self.assertNotEqual(ws.get_user_color("alice", "task"), "")
+            finally:
+                os.chdir(old_cwd)
+                views.IDENTITY_DIR = old_id
+
+    def test_review_line_button_and_color_coding(self):
+        import views
+
+        self.assertEqual(views._contrast_fg("#38bdf8"), "#0b1018")
+        self.assertEqual(views._contrast_fg("#111827"), "#ffffff")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "app.py"
+            sample.write_text("\n".join(f"line{i}" for i in range(1, 15)))
+            msg = views.comment_for_file_line(str(sample), 3, "check return type")
+            self.assertIn("line3", msg)
+            self.assertIn("→ line 3: check return type", msg)
+            msg_rng = views.comment_for_file_line(str(sample), 1, "review block", end_line=10)
+            self.assertIn("line1", msg_rng)
+            self.assertIn("line10", msg_rng)
+            self.assertIn("→ lines 1-10: review block", msg_rng)
+
+        async def _run():
+            with tempfile.TemporaryDirectory() as tmp:
+                old_id_dir = ui_client.IDENTITY_DIR
+                ui_client.IDENTITY_DIR = Path(tmp)
+                try:
+                    app = ui_client.ChatApp("127.0.0.1", 1, "tester", "pw", scheme="ws", verify_ca=False)
+                    app._connect_loop = lambda: asyncio.sleep(0)
+                    async with app.run_test(size=(120, 40)) as pilot:
+                        await pilot.pause(0.15)
+                        app.splash_open = False
+                        app.w_splash.display = False
+                        app.show_view("review")
+                        await pilot.pause(0.15)
+                        rv = app.query_one("#v-review")
+                        self.assertIsNotNone(rv.query_one("#rv-line"))
+                        rv.action_review_line()
+                        await pilot.pause(0.15)
+                        self.assertIsInstance(app.screen, views.ReviewLineScreen)
+                        await pilot.press("escape")
+                        await pilot.pause(0.1)
+
+                        app.show_view("jobs")
+                        await pilot.pause(0.15)
+                        jv = app.query_one("#v-jobs")
+                        self.assertIsNotNone(jv.query_one("#test-configure"))
+                        jv.action_configure_test()
+                        await pilot.pause(0.15)
+                        self.assertIsInstance(app.screen, views.TestSetupScreen)
+                        await pilot.press("escape")
+                        await pilot.pause(0.1)
+                finally:
+                    ui_client.IDENTITY_DIR = old_id_dir
+
+        asyncio.run(_run())
+
+    def test_detect_project_languages(self):
+        import views
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "package.json").write_text('{"scripts":{"test":"jest"}}')
+            (root / "main.py").write_text("print('hi')\n")
+            langs = views.detect_project_languages(root)
+            self.assertIn("Python", langs)
+            self.assertIn("JavaScript", langs)
+
+    def test_termchat_init_and_live_sync_and_test_pill(self):
+        import termchat
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "package.json").write_text('{"scripts":{"test":"npm run test"}}')
+            cfg = termchat.init_project(root)
+            self.assertEqual(cfg["test_cmd"], "npm run test")
+            self.assertTrue((root / ".termchat.json").is_file())
+            self.assertTrue((root / ".task").is_file())
+
+        async def _run():
+            with tempfile.TemporaryDirectory() as tmp:
+                old_id_dir = ui_client.IDENTITY_DIR
+                ui_client.IDENTITY_DIR = Path(tmp)
+                try:
+                    app = ui_client.ChatApp("127.0.0.1", 1, "tester", "pw", scheme="ws", verify_ca=False)
+                    app._connect_loop = lambda: asyncio.sleep(0)
+                    async with app.run_test(size=(120, 40)) as pilot:
+                        await pilot.pause(0.15)
+                        app.splash_open = False
+                        app.w_splash.display = False
+                        app._handle_sync_packet(json.dumps({"kind": "colors", "user": "alice", "chat": "#38bdf8", "task": "#34d399"}))
+                        self.assertEqual(app.ws_state.get_user_color("alice", "chat"), "#38bdf8")
+                        app._handle_sync_packet(json.dumps({"kind": "tasks", "items": [{"title": "Sync PR", "owner": "alice", "col": 1}]}))
+                        self.assertTrue(any(t["title"] == "Sync PR" for t in app.ws_state.tasks))
+                        app._handle_sync_packet(json.dumps({"kind": "review", "user": "alice", "file": "ui_client.py", "state": "approved"}))
+                        self.assertEqual(app.peer_reviews["alice"]["file"], "ui_client.py")
+                        app.on_job_done({"name": "python-test", "cmd": "pytest", "status": "passed", "dur": 0.5, "code": 0, "out": ["5 passed"]})
+                        self.assertIsNotNone(app.last_test_badge)
+                        self.assertIn("TESTS", app.last_test_badge[0])
+                        await pilot.press("ctrl+g")
+                        await pilot.pause(0.15)
+                        self.assertIsNotNone(app.screen.query_one("#git-review"))
+                        await pilot.press("escape")
+                        await pilot.pause(0.1)
+                        app.show_view("review")
+                        await pilot.pause(0.1)
+                        rv = app.query_one("#v-review")
+                        self.assertIsNotNone(rv.query_one("#rv-base"))
+                finally:
+                    ui_client.IDENTITY_DIR = old_id_dir
+
+        asyncio.run(_run())
+
+
 if __name__ == "__main__":
     unittest.main()

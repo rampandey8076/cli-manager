@@ -45,7 +45,7 @@ from textual.css.query import NoMatches
 from textual.containers import Container, Horizontal, HorizontalScroll, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.suggester import Suggester
-from textual.widgets import Button, DirectoryTree, Footer, Input, Static, TextArea, Tree
+from textual.widgets import Button, ContentSwitcher, DirectoryTree, Footer, Input, Static, TextArea, Tree
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidMessage
 
@@ -83,6 +83,7 @@ from crypto import (
 from db import ClientDB
 from invite import Endpoint, encode_invite, lan_ip, parse_address
 from notify import notify_desktop
+import views
 from voice import fmt_duration, play_audio_blocking, start_playback, start_recording, stop_playback, stop_recording, wav_duration
 
 
@@ -166,7 +167,7 @@ LANGS = {".py": "python", ".js": "javascript", ".ts": "typescript", ".c": "c", "
          ".java": "java", ".go": "go", ".rs": "rust", ".sh": "bash", ".json": "json", ".html": "html",
          ".css": "css", ".md": "markdown", ".sql": "sql", ".yml": "yaml", ".yaml": "yaml", ".toml": "toml",
          ".rb": "ruby", ".php": "php", ".lua": "lua", ".kt": "kotlin", ".swift": "swift"}
-FENCE = re.compile(r"```([\w+#-]*)\n(.*?)```", re.S)
+FENCE = re.compile(r"```([\w+#-]*(?::\d+)?)\n(.*?)```", re.S)   # ```python:212 starts line numbers at 212
 REPLY_PREFIX = "\x1fREPLY:"
 SKIP_DIRS = {".git", "venv", ".venv", "__pycache__", "node_modules", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
 MAX_FOLDER_FILES = 500
@@ -199,7 +200,7 @@ def decode_reply(text: str) -> tuple[dict | None, str]:
 
 def make_snippet(text: str) -> str:
     _, body = decode_reply(text)
-    clean = FENCE.sub(lambda m: f"[{m.group(1) or 'code'}] {m.group(2)}", body)
+    clean = FENCE.sub(lambda m: f"[{(m.group(1) or 'code').split(':')[0]}] {m.group(2)}", body)
     flat = " ".join(clean.split())
     return (flat[:71] + "…") if len(flat) > 72 else flat
 
@@ -302,6 +303,7 @@ THEMES = {
                   users=["#1d4ed8", "#be185d", "#4d7c0f", "#b45309", "#7e22ce", "#0f766e", "#c2410c", "#4338ca"]),
 }
 T = dict(THEMES["midnight"])        # the active theme (module-level so every widget reads the same colors)
+views.T = T                         # workspace views read the same live theme dict
 
 
 def color_for(name):
@@ -411,7 +413,9 @@ def body_parts(text, me=None):
         pre = text[pos:m.start()].strip("\n")
         if pre:
             parts.append(plain(pre))
-        lang = (m.group(1) or "text").lower()
+        lang, _, start = (m.group(1) or "text").lower().partition(":")
+        start_line = int(start) if start.isdigit() else 1
+        lang = lang or "text"
         code_body = m.group(2).rstrip("\n")
         if lang == "diff":
             dt = Text()
@@ -429,7 +433,7 @@ def body_parts(text, me=None):
             parts.append(dt)
         else:
             syn = Syntax(code_body, lang, theme=T["syntax"],
-                         line_numbers=True, word_wrap=True, background_color=T["code"])
+                         line_numbers=True, start_line=start_line, word_wrap=True, background_color=T["code"])
             parts.append(Panel(
                 syn,
                 box=rich_box.ROUNDED,
@@ -577,6 +581,9 @@ class MessageBox(Vertical):
                 if self.file_ref is not None:
                     yield MsgButton(f"📂 L{self.file_ref[1]}", "open_file", self.msg_mid, self.msg_author,
                                     self.msg_snippet, self.msg_peer, tooltip=f"Preview {self.file_ref[0].name}:{self.file_ref[1]}")
+                if self.file_ref is not None or "has-code" in self.classes:
+                    yield MsgButton("🔍 Review", "open_review", self.msg_mid, self.msg_author,
+                                    self.msg_snippet, self.msg_peer, tooltip="Open in Review tab (3)")
                 if "has-code" in self.classes:
                     yield MsgButton("📋", "copy", self.msg_mid, self.msg_author, self.msg_snippet,
                                     self.msg_peer, tooltip="Copy code to clipboard")
@@ -1425,6 +1432,255 @@ class AttachMenuScreen(ModalScreen):
         self.dismiss(None)
 
 
+def _run_git(args: list[str], cwd: Path | None = None, timeout: float = 5.0) -> tuple[bool, str]:
+    """Run a git subcommand and return (ok, combined_output)."""
+    import shutil
+    import subprocess
+
+    git_bin = shutil.which("git")
+    if not git_bin:
+        return False, "git is not installed on this machine."
+    try:
+        out = subprocess.check_output(
+            [git_bin, *args],
+            cwd=str(cwd) if cwd else None,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+        )
+        return True, out.strip()
+    except subprocess.CalledProcessError as exc:
+        return False, (exc.output or str(exc)).strip()
+    except Exception as exc:
+        return False, str(exc)
+
+
+def github_repo_info(cwd: Path | None = None) -> dict | None:
+    """Detect GitHub owner/repo from git origin remote, plus gh CLI availability."""
+    import shutil
+
+    ok, remote = _run_git(["remote", "get-url", "origin"], cwd=cwd, timeout=2.0)
+    if not ok or not remote:
+        return None
+    url = remote.splitlines()[0].strip()
+    m = re.search(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?$", url)
+    if not m:
+        return None
+    slug = f"{m.group(1)}/{m.group(2)}"
+    return {"slug": slug, "url": f"https://github.com/{slug}", "has_gh": bool(shutil.which("gh"))}
+
+
+def git_repo_info(cwd: Path | None = None) -> dict | None:
+    """Return current Git repository name, branch, dirty file count, and GitHub info, or None."""
+    ok, root_out = _run_git(["rev-parse", "--show-toplevel"], cwd=cwd, timeout=2.0)
+    if not ok or not root_out:
+        return None
+    root = Path(root_out.splitlines()[0].strip())
+    ok_b, br_out = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, timeout=2.0)
+    branch = br_out.splitlines()[0].strip() if ok_b and br_out else "HEAD"
+    ok_s, st_out = _run_git(["status", "--porcelain"], cwd=root, timeout=2.5)
+    dirty = len([ln for ln in st_out.splitlines() if ln.strip()]) if ok_s and st_out else 0
+    gh = github_repo_info(root)
+    gh_tag = " · GH" if gh else ""
+    short = f"⎇ {root.name}:{branch}{gh_tag}" + (f" *{dirty}" if dirty else "")
+    return {"root": str(root), "name": root.name, "branch": branch, "dirty": dirty, "github": gh, "short": short}
+
+
+class GitScreen(ModalScreen):
+    """Interactive Git + Chat workspace modal: inspect status/diff/log, commit/pull/push, and share to chat."""
+    BINDINGS = [
+        Binding("escape", "cancel", "Close"),
+        Binding("r", "refresh_git", "Refresh"),
+    ]
+    CSS = """
+    GitScreen { align: center middle; background: black 70%; }
+    #git-card { width: 90; max-width: 96%; height: 85%; background: $tc-panel;
+                border: round $tc-accent; padding: 1 2; }
+    #git-title { text-style: bold; color: $tc-accent; height: 1; }
+    #git-sub { color: $tc-muted; height: 1; margin-bottom: 1; }
+    #git-tabs { height: 3; margin-bottom: 1; }
+    .git-tab { min-width: 11; width: auto; height: 3; margin-right: 1;
+               background: #1f2226; color: $tc-text; border: none;
+               border-top: tall #ffffff 18%; border-bottom: tall #000000 40%; text-style: bold; }
+    .git-tab:hover { background: #2c3138; }
+    .git-tab.active { border: none; border-top: tall #60b8ff; border-bottom: tall #004578;
+                      background: #0178d4; color: #ffffff; text-style: bold; }
+    #git-scroll { height: 1fr; background: $tc-bg; border: round $tc-edge; padding: 1; margin-bottom: 1; }
+    #git-out { width: 1fr; height: auto; }
+    #git-msg { margin-bottom: 1; background: $tc-bg; border: round $tc-edge; color: $tc-text; }
+    #git-msg:focus { border: round $tc-accent; }
+    #git-actions { height: 3; }
+    .git-act { min-width: 12; width: auto; height: 3; margin-right: 1;
+               background: #1f2226; color: $tc-text; border: none;
+               border-top: tall #ffffff 18%; border-bottom: tall #000000 40%; text-style: bold; }
+    .git-act:hover { background: #2c3138; }
+    #git-share { background: #0178d4; color: #ffffff; border: none;
+                 border-top: tall #60b8ff; border-bottom: tall #004578; text-style: bold; }
+    #git-share:hover { background: #1a88e0; }
+    """
+
+    def __init__(self, room_name: str, cwd: Path | None = None):
+        super().__init__()
+        self.room_name = room_name
+        self.cwd = cwd
+        self.tab = "status"
+        self.last_output = ""
+        self.repo: dict | None = None
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="git-card"):
+            yield Static("⎇ GIT + GITHUB WORKSPACE", id="git-title")
+            yield Static("Detecting repository…", id="git-sub")
+            with Horizontal(id="git-tabs"):
+                yield Button("Status", id="gtab-status", classes="git-tab active")
+                yield Button("Diff", id="gtab-diff", classes="git-tab")
+                yield Button("Log", id="gtab-log", classes="git-tab")
+                yield Button("GitHub", id="gtab-github", classes="git-tab")
+            with VerticalScroll(id="git-scroll"):
+                yield Static("", id="git-out")
+            yield Input(placeholder="Commit message (for Commit All)…", id="git-msg")
+            with Horizontal(id="git-actions"):
+                yield Button(f"Share to #{self.room_name}", id="git-share", classes="git-act")
+                yield Button("Review in Tab 3", id="git-review", classes="git-act")
+                yield Button("Refresh", id="git-refresh", classes="git-act")
+                yield Button("Pull", id="git-pull", classes="git-act")
+                yield Button("Commit All", id="git-commit", classes="git-act")
+                yield Button("Push", id="git-push", classes="git-act")
+                yield Button("Close", id="git-close", classes="git-act")
+
+    def on_mount(self):
+        self.run_worker(self._load_tab(), group="git-ui", exclusive=True)
+
+    async def _load_tab(self):
+        info = await asyncio.to_thread(git_repo_info, self.cwd)
+        self.repo = info
+        sub = self.query_one("#git-sub", Static)
+        out_w = self.query_one("#git-out", Static)
+        if not info:
+            sub.update("Not inside a Git repository.")
+            self.last_output = ""
+            out_w.update(Text("Run TermChat inside a cloned Git project or run `git init`.", style=T["faint"]))
+            return
+        gh = info.get("github")
+        gh_lbl = f"  ·  GitHub: {gh['slug']}" if gh else ""
+        sub.update(f"{info['name']}  ·  branch {info['branch']}  ·  {info['dirty']} uncommitted{gh_lbl}")
+        if self.tab == "github":
+            lines = []
+            if gh:
+                lines.append(f"Repository : {gh['url']}")
+                lines.append(f"Compare/PR : {gh['url']}/compare/{info['branch']}?expand=1")
+                if gh["has_gh"]:
+                    import subprocess
+                    def _gh_info():
+                        out_parts = []
+                        for title, cmd in (("Pull Requests", ["gh", "pr", "list", "--limit", "8"]),
+                                           ("Open Issues", ["gh", "issue", "list", "--limit", "8"])):
+                            try:
+                                res = subprocess.check_output(cmd, cwd=info["root"], stderr=subprocess.STDOUT, text=True, timeout=5)
+                                out_parts.append(f"── {title} ──\n{res.strip() or '(none)'}")
+                            except Exception as exc:
+                                out_parts.append(f"── {title} ──\n{str(exc).strip()}")
+                        return "\n\n".join(out_parts)
+                    lines.append("")
+                    lines.append(await asyncio.to_thread(_gh_info))
+                else:
+                    lines.append("\nInstall GitHub CLI (`gh auth login`) to view PRs & issues here.")
+            else:
+                lines.append("No GitHub `origin` remote detected.")
+                lines.append("Add one with: git remote add origin https://github.com/<owner>/<repo>.git")
+            self.last_output = "\n".join(lines)
+            out_w.update(Text(self.last_output, style=T["text"]))
+            return
+        cmd_map = {
+            "status": ["status", "-sb"],
+            "diff": ["diff", "--stat"],
+            "log": ["log", "-n", "12", "--oneline", "--decorate"],
+        }
+        ok, out = await asyncio.to_thread(_run_git, cmd_map[self.tab], Path(info["root"]), 5.0)
+        if self.tab == "diff" and ok and out:
+            ok2, patch = await asyncio.to_thread(_run_git, ["diff", "--no-color"], Path(info["root"]), 5.0)
+            if ok2 and patch:
+                out = out + "\n\n" + patch[:6000]
+        self.last_output = out or ("(working tree clean)" if self.tab == "status" else "(no output)")
+        out_w.update(Text(self.last_output, style=T["text"] if ok else T["red"]))
+
+    def _set_tab(self, tab: str):
+        self.tab = tab
+        for name in ("status", "diff", "log", "github"):
+            btn = self.query_one(f"#gtab-{name}", Button)
+            btn.set_classes("git-tab active" if name == tab else "git-tab")
+        self.run_worker(self._load_tab(), group="git-ui", exclusive=True)
+
+    async def _run_action(self, action: str):
+        if not self.repo:
+            self.app.notify("Not inside a Git repository", severity="warning")
+            return
+        root = Path(self.repo["root"])
+        out_w = self.query_one("#git-out", Static)
+        if action == "pull":
+            out_w.update(Text("Running git pull --ff-only…", style=T["faint"]))
+            ok, out = await asyncio.to_thread(_run_git, ["pull", "--ff-only"], root, 15.0)
+        elif action == "push":
+            out_w.update(Text("Running git push…", style=T["faint"]))
+            ok, out = await asyncio.to_thread(_run_git, ["push"], root, 15.0)
+        elif action == "commit":
+            msg = self.query_one("#git-msg", Input).value.strip()
+            if not msg:
+                self.app.notify("Enter a commit message first", severity="warning")
+                self.query_one("#git-msg", Input).focus()
+                return
+            ok_add, add_out = await asyncio.to_thread(_run_git, ["add", "-A"], root, 8.0)
+            if not ok_add:
+                out_w.update(Text(add_out, style=T["red"]))
+                return
+            ok, out = await asyncio.to_thread(_run_git, ["commit", "-m", msg], root, 8.0)
+            if ok:
+                self.query_one("#git-msg", Input).value = ""
+        else:
+            return
+        self.last_output = out or "(done)"
+        out_w.update(Text(self.last_output, style=T["green"] if ok else T["red"]))
+        await self._load_tab()
+
+    def on_button_pressed(self, event: Button.Pressed):
+        bid = event.button.id or ""
+        if bid.startswith("gtab-"):
+            self._set_tab(bid[5:])
+        elif bid == "git-refresh":
+            self.action_refresh_git()
+        elif bid == "git-pull":
+            self.run_worker(self._run_action("pull"), group="git-ui", exclusive=True)
+        elif bid == "git-commit":
+            self.run_worker(self._run_action("commit"), group="git-ui", exclusive=True)
+        elif bid == "git-push":
+            self.run_worker(self._run_action("push"), group="git-ui", exclusive=True)
+        elif bid == "git-share":
+            if not self.last_output:
+                self.app.notify("Nothing to share yet", severity="warning")
+                return
+            title = f"git {self.tab}"
+            if self.repo:
+                title = f"{self.repo['name']}:{self.repo['branch']} · git {self.tab}"
+            self.dismiss(("share", title, self.last_output))
+        elif bid == "git-review":
+            typed = self.query_one("#git-msg", Input).value.strip()
+            if typed:
+                base_ref = typed if "..." in typed else f"{typed}...HEAD"
+            else:
+                ok_om, _ = _run_git(["rev-parse", "--verify", "origin/main"], Path(self.repo["root"]) if self.repo else None, 2.0)
+                ok_m, _ = _run_git(["rev-parse", "--verify", "main"], Path(self.repo["root"]) if self.repo else None, 2.0)
+                base_ref = "origin/main...HEAD" if ok_om else ("main...HEAD" if ok_m else "HEAD")
+            self.dismiss(("review", base_ref))
+        elif bid == "git-close":
+            self.dismiss(None)
+
+    def action_refresh_git(self):
+        self.run_worker(self._load_tab(), group="git-ui", exclusive=True)
+
+    def action_cancel(self):
+        self.dismiss(None)
+
+
 class FilePickerScreen(ModalScreen):
     """Interactive File & Folder Manager to attach files, folders (.zip), or code snippets."""
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
@@ -1874,8 +2130,9 @@ Footer .footer-key--description { color: $tc-muted; background: $tc-panel; }
 #btn-offline { text-align: left; }
 #side-bottom { background: $tc-bg; padding: 0; }
 #side-btns { height: 3; margin-bottom: 0; }
-.side-act { min-width: 11; height: 3; border: none; background: $tc-panel; color: $tc-text; text-style: bold; }
-.side-act:hover { border: none; background: $tc-accent 25%; color: $tc-accent; }
+.side-act { min-width: 11; height: 3; border: none; border-top: tall #ffffff 18%; border-bottom: tall #000000 40%;
+            background: #1f2226; color: $tc-text; text-style: bold; }
+.side-act:hover { border: none; border-top: tall #60b8ff; border-bottom: tall #004578; background: #0178d4; color: #ffffff; }
 #side-footer { border-top: solid $tc-edge; }
 
 #chan-bar { height: 1; border: none; background: $tc-panel; }
@@ -1887,28 +2144,33 @@ Footer .footer-key--description { color: $tc-muted; background: $tc-panel; }
 .row.right { align-horizontal: left; }
 .b { width: 1fr; max-width: 100%; padding: 0 1; margin-bottom: 1; }
 .b.has-code { width: 1fr; }
-.b.theirs { background: transparent; border: none; border-left: thick $tc-accent 40%; }
-.b.mine { background: transparent; border: none; border-left: thick $tc-amber 70%; }
-.b.private.theirs, .b.private.mine { background: $tc-violet 14%; border: none; border-left: thick $tc-violet; }
-.b.mention, .b.highlight { background: $tc-amber 12%; border: none; border-left: thick $tc-amber; padding: 0 1; }
-.b.locked, .b.err { background: $tc-red 10%; border: none; border-left: thick $tc-red; padding: 0 1; }
-.b.info { background: $tc-panel; border: none; border-left: thick $tc-amber; }
-.b.file { width: 1fr; background: transparent; border: none; border-left: thick $tc-accent 40%; }
+.b.theirs { background: $tc-panel; border: none; }
+.b.mine { background: $tc-accent 18%; border: none; }
+.b.private.theirs, .b.private.mine { background: $tc-violet 18%; border: none; }
+.b.mention, .b.highlight { background: $tc-amber 16%; border: none; padding: 0 1; }
+.b.locked, .b.err { background: $tc-red 14%; border: none; padding: 0 1; }
+.b.info { background: $tc-panel; border: none; }
+.b.file { width: 1fr; background: $tc-panel; border: none; }
 .b.welcome { width: 74; max-width: 94%; padding: 1 3; }
 .react-pills { margin-top: 0; }
 .react-pill { background: transparent; color: $tc-accent; }
 
 #composer-wrap { background: $tc-bg; border: none; padding: 0 2; }
 #mode-row, #reply-bar { background: $tc-bg; padding: 0; }
-.comp-btn { min-width: 6; border: none; background: $tc-panel; color: $tc-text; text-style: bold; }
-.comp-btn:hover { border: none; background: $tc-accent 25%; color: $tc-accent; }
-.comp-btn:focus { border: none; background: $tc-panel; color: $tc-accent; }
-.comp-mic.recording { border: none; background: $tc-red; color: $tc-bg; }
-.comp-send, .comp-send:hover, .comp-send:focus { border: none; background: $tc-accent; color: $tc-bg; }
+.comp-btn { min-width: 6; height: 3; border: none; border-top: tall #ffffff 18%; border-bottom: tall #000000 40%;
+            background: #1f2226; color: $tc-text; text-style: bold; }
+.comp-btn:hover { border: none; border-top: tall #ffffff 24%; border-bottom: tall #000000 40%; background: #2c3138; color: #ffffff; }
+.comp-btn:focus { border: none; border-top: tall #ffffff 18%; border-bottom: tall #000000 40%; background: #1f2226; color: $tc-accent; }
+.comp-mic.recording { border: none; border-top: tall #ff9aa2; border-bottom: tall #660000; background: $tc-red; color: #ffffff; }
+.comp-send, .comp-send:focus { border: none; border-top: tall #60b8ff; border-bottom: tall #004578; background: #0178d4; color: #ffffff; text-style: bold; }
+.comp-send:hover { border: none; border-top: tall #88ccff; border-bottom: tall #004578; background: #1a88e0; color: #ffffff; }
 #input { border: tall $tc-edge; background: $tc-panel; }
 #input:focus { border: tall $tc-accent; }
 #input.mode-private { border: tall $tc-violet; }
 #input.mode-cmd { border: tall $tc-amber; }
+Button.-primary { background: #0178d4; color: #ffffff; border: none;
+                  border-top: tall #60b8ff; border-bottom: tall #004578; text-style: bold; }
+Button.-primary:hover { background: #1a88e0; }
 """
 
 
@@ -1936,51 +2198,36 @@ class JoinApp(App):
     ]
     CSS = """
     Screen { background: $tc-bg; }
-    #join-top { dock: top; height: 3; background: $tc-bg; border-bottom: dashed $tc-edge;
-                padding: 0 2; align-vertical: middle; }
+    #join-top { dock: top; height: 1; background: $tc-panel; border: none; padding: 0 2; align-vertical: middle; }
     #join-brand { width: 1fr; height: 1; overflow: hidden; }
-    #join-badge { width: auto; height: 1; color: $tc-muted; }
-    #join-wrap { height: 1fr; align: center middle; padding: 1 2; }
-    #join-outer { width: 68; max-width: 96%; height: auto; }
-    #join-card { width: 1fr; height: auto; background: $tc-panel; border: round $tc-edge;
+    #join-badge { width: auto; height: 1; color: $tc-accent; text-style: bold; }
+    #join-wrap { height: 1fr; align: center middle; padding: 0 2; }
+    #join-outer { width: 72; max-width: 96%; height: auto; }
+    #join-logo { height: auto; margin-bottom: 0; text-align: center; }
+    #join-card { width: 1fr; height: auto; background: $tc-panel; border: round $tc-accent 55%;
                  border-title-color: $tc-accent; padding: 1 3; }
-    #join-intro { height: auto; margin-bottom: 1; }
+    #join-intro { height: auto; margin-bottom: 0; }
     .join-lbl { height: 1; margin-top: 1; color: $tc-text; text-style: bold; }
-    .join-input { width: 1fr; height: 1; background: $tc-bg; color: $tc-accent;
-                  border: none; padding: 0 1; }
-    .join-input:focus { background: $tc-accent 18%; color: $tc-text; text-style: bold; }
+    .join-input { width: 1fr; height: 1; background: $tc-bg; color: $tc-text;
+                  border: none; border-left: thick $tc-edge; padding: 0 1; }
+    .join-input:focus { border-left: thick $tc-accent; background: $tc-accent 14%; color: $tc-text; text-style: bold; }
     .join-hint { height: 1; color: $tc-faint; margin-bottom: 0; }
     #join-err { display: none; height: auto; margin-top: 1; padding: 0 1;
                 background: $tc-red 16%; color: $tc-red; }
     #join-err.show { display: block; }
-    #join-actions { height: auto; margin-top: 2; align-vertical: middle; }
-    #join-submit { min-width: 20; width: auto; height: 1; padding: 0 2; margin-right: 2;
-                   background: $tc-accent; color: $tc-bg; border: none; text-style: bold; }
-    #join-submit:hover { background: $tc-accent 80%; }
-    #join-host { min-width: 20; width: auto; height: 1; padding: 0 1;
-                 background: transparent; color: $tc-text; border: none; }
-    #join-host:hover { background: $tc-bg; color: $tc-accent; }
-    #join-note { height: 1; margin-top: 1; padding-left: 1; color: $tc-faint; }
-    Footer { background: $tc-bg; border-top: dashed $tc-edge; }
-    Footer .footer-key--key { color: $tc-text; background: $tc-bg; text-style: bold; }
-    Footer .footer-key--description { color: $tc-muted; background: $tc-bg; }
-    #join-top { height: 1; border: none; background: $tc-panel; }
-    #join-badge { display: none; }
-    #join-wrap { padding: 1 2; }
-    #join-outer { width: 70; }
-    #join-card { background: $tc-bg; border: round $tc-accent 50%; border-title-color: $tc-green; padding: 1 3; }
-    .join-input { background: $tc-panel; color: $tc-text; border: none; border-left: thick $tc-edge; }
-    .join-input:focus { border-left: thick $tc-accent; }
-    .roomy .join-input { height: 3; border: tall $tc-panel; }
-    .roomy .join-input:focus { border: tall $tc-accent; }
-    .roomy #join-submit, .roomy #join-host { height: 3; }
-    #join-submit { background: $tc-green; color: $tc-bg; }
-    #join-submit:hover { background: $tc-green 80%; }
-    #join-host { background: $tc-panel; color: $tc-text; }
-    #join-submit:focus, #join-host:focus { text-style: bold reverse; }
+    #join-actions { height: 3; margin-top: 1; align-vertical: middle; }
+    #join-submit { min-width: 20; width: auto; height: 3; padding: 0 2; margin-right: 2;
+                   background: #0178d4; color: #ffffff; border: none;
+                   border-top: tall #60b8ff; border-bottom: tall #004578; text-style: bold; }
+    #join-submit:hover { background: #1a88e0; }
+    #join-host { min-width: 20; width: auto; height: 3; padding: 0 2;
+                 background: #1f2226; color: $tc-text; border: none;
+                 border-top: tall #ffffff 18%; border-bottom: tall #000000 40%; text-style: bold; }
+    #join-host:hover { background: #2c3138; }
+    #join-note { height: 1; margin-top: 1; padding-left: 1; color: $tc-faint; text-align: center; }
     Footer { background: $tc-panel; border: none; }
-    Footer .footer-key--key { color: $tc-accent; background: $tc-panel; }
-    Footer .footer-key--description { background: $tc-panel; }
+    Footer .footer-key--key { color: $tc-accent; background: $tc-panel; text-style: bold; }
+    Footer .footer-key--description { color: $tc-muted; background: $tc-panel; }
     """
 
     def get_css_variables(self):
@@ -2002,39 +2249,42 @@ class JoinApp(App):
         self.default_no_tls = default_no_tls
 
     def compose(self) -> ComposeResult:
+        repo = git_repo_info()
+        badge_txt = repo["short"] if repo else "END-TO-END ENCRYPTED"
         with Horizontal(id="join-top"):
-            yield Static(Text.assemble(("TERMCHAT", f"bold {T['accent']}"),
-                                       ("   / private team chat, in your terminal", T["muted"])),
+            yield Static(Text.assemble(("◆ TERMCHAT / RAEV", f"bold {T['accent']}"),
+                                       ("   ·   private team chat & dev workspace", T["muted"])),
                          id="join-brand")
-            yield Static(Text("JOIN WORKSPACE", style=T["muted"]), id="join-badge")
+            yield Static(Text(badge_txt, style=f"bold {T['accent']}"), id="join-badge")
         with VerticalScroll(id="join-wrap"):
             with Vertical(id="join-outer"):
+                yield Static(logo_text(), id="join-logo")
                 card = Vertical(id="join-card")
                 card.border_title = "Connect to your team"
                 with card:
                     yield Static(Text.assemble(
-                        ("Your team, code and conversations. One terminal.\n", T["text"]),
+                        ("Your team, code, reviews and tests. One terminal.\n", T["text"]),
                         ("No account required. Bring an invite from your host.", T["muted"]),
                     ), id="join-intro")
-                    yield Static(Text.assemble(("1  ", T["muted"]), ("Invite code or server address", f"bold {T['text']}")),
+                    yield Static(Text.assemble(("1  ", T["accent"]), ("Invite code or server address", f"bold {T['text']}")),
                                  classes="join-lbl")
                     yield Input(value=self.default_addr, placeholder="7K2M-9QXA-4VB or wss://... or localhost",
                                 id="join-addr", classes="join-input")
                     yield Static("Accepts an invite, wss:// URL or local address.", classes="join-hint")
-                    yield Static(Text.assemble(("2  ", T["muted"]), ("Display name", f"bold {T['text']}")),
+                    yield Static(Text.assemble(("2  ", T["accent"]), ("Display name", f"bold {T['text']}")),
                                  classes="join-lbl")
                     yield Input(value=self.default_name, placeholder="e.g. ravi",
                                 id="join-name", classes="join-input")
                     yield Static("This is how your teammates will see you.", classes="join-hint")
-                    yield Static(Text.assemble(("3  ", T["muted"]), ("Team password", f"bold {T['text']}")),
+                    yield Static(Text.assemble(("3  ", T["accent"]), ("Team password", f"bold {T['text']}")),
                                  classes="join-lbl")
                     yield Input(value=self.default_pw, password=True, placeholder="Enter team password (or leave blank)",
                                 id="join-pw", classes="join-input")
                     yield Static("Used to encrypt your group conversations.", classes="join-hint")
                     yield Static("", id="join-err")
                     with Horizontal(id="join-actions"):
-                        yield Button(Text("Join workspace", style=f"bold {T['bg']}"), id="join-submit", compact=True, flat=True)
-                        yield Button(Text("Host a workspace", style=T["text"]), id="join-host", compact=True, flat=True)
+                        yield Button("Join workspace", id="join-submit", variant="primary")
+                        yield Button("Host a workspace", id="join-host")
                 yield Static("Server and name are remembered. Passwords are not.", id="join-note")
         yield Footer()
 
@@ -2132,11 +2382,24 @@ class JoinApp(App):
 
 class ChatApp(App):
     TITLE = "TermChat"
-    CSS = CSS
+    CSS = CSS + views.VIEWS_CSS
     BINDINGS = [
         Binding("f1", "about", "Help"),
+        Binding("f3", "toggle_sidebar", "Channels", show=False),
+        Binding("f8", "toggle_voice", "Voice", show=False),
+        Binding("f9", "open_files", "Files", show=False),
+        Binding("f5", "run_recipe('test')", "Test"),
+        Binding("f6", "run_recipe('lint')", "Lint"),
+        Binding("f7", "run_recipe('relay')", "Relay"),
+        Binding("1", "show_view('today')", "Today", show=False),
+        Binding("2", "show_view('chat')", "Chat", show=False),
+        Binding("3", "show_view('review')", "Review", show=False),
+        Binding("4", "show_view('jobs')", "Testing", show=False),
+        Binding("5", "show_view('tasks')", "Tasks", show=False),
+        Binding("6", "show_view('setup')", "Setup", show=False),
         Binding("f2", "keys", "Security"),
         Binding("ctrl+k", "search_chat", "Search"),
+        Binding("ctrl+g", "git_workspace", "Git"),
         Binding("ctrl+t", "theme_picker", "Theme"),
         Binding("ctrl+f", "open_files", "Files"),
         Binding("ctrl+b", "toggle_sidebar", "Channels"),
@@ -2196,6 +2459,10 @@ class ChatApp(App):
         self.tls_fp, self.tls_new = None, False
         self.splash_open = True
         self.min_splash_done = False
+        self.git_info: dict | None = None
+        self._git_last_poll: float = 0.0
+        self.last_test_badge: tuple[str, str] | None = None
+        self.peer_reviews: dict[str, dict] = {}
         # transcript + chat state
         self.items = []
         self.bubbles = {}           # mid -> (MessageBox, spec)
@@ -2239,6 +2506,8 @@ class ChatApp(App):
         self.sidebar_hidden_by_user: bool = False
         self._unseen_below: int = 0
         self._last_date_str: str | None = None
+        self.ws_state = views.Workspace(self.username)
+        self.current_view = "chat"
 
     def _load_hidden_offline(self) -> set[str]:
         try:
@@ -2358,62 +2627,72 @@ class ChatApp(App):
         with Vertical(id="root"):
             with Horizontal(id="topbar"):
                 yield Static(id="brand")
+                yield Static("", id="p-git", classes="pill info")
+                yield Static("", id="p-test", classes="pill info")
                 yield Static("", id="p-new", classes="pill warn")
                 yield Static("", id="p-conn", classes="pill info")
                 yield Static("", id="p-lock", classes="pill info")
                 yield Static("", id="p-online", classes="pill info")
             with Horizontal(id="body"):
-                with Vertical(id="side"):
-                    with VerticalScroll(id="side-scroll"):
-                        yield Static(id="channels-head")
-                        with Vertical(id="channels"):
-                            for rm in self.rooms:
-                                yield RoomButton(rm, active=(rm == self.current_room))
-                        yield Static(id="people")
-                        yield Button("", id="btn-offline", compact=True, flat=True)
-                        yield Vertical(id="offline-box")
-                    with Vertical(id="side-bottom"):
-                        with Horizontal(id="side-btns"):
-                            yield Button("/invite", id="btn-side-invite", compact=True, classes="side-act")
-                            yield Button("F2 Keys", id="btn-side-sec", compact=True, classes="side-act")
-                        yield Static(id="side-footer")
-                with Vertical(id="main"):
-                    with Horizontal(id="chan-bar"):
-                        yield Static(id="chan-info")
-                        yield Button("⌕ Search ^K", id="btn-chan-search", compact=True, flat=True)
-                        yield Button("⌘ Actions ^P", id="btn-chan-actions", compact=True, flat=True)
-                    with Horizontal(id="pin-bar"):
-                        yield Static("", id="pin-text")
-                        yield Button("p View", id="btn-pin-jump", compact=True, flat=True)
-                        yield Button("✕", id="btn-pin-close", compact=True, flat=True)
-                    yield VerticalScroll(id="chat")
-                    with Horizontal(id="jump-bar"):
-                        yield Button("↓ Jump to latest", id="btn-jump-bottom", compact=True, flat=True)
-                    yield Static(id="typing")
-                    with Vertical(id="composer-wrap"):
-                        with Horizontal(id="mode-row"):
-                            yield Static(id="mode")
-                            yield Static("", id="draft-status")
-                        with Horizontal(id="reply-bar"):
-                            yield Static("", id="reply-text")
-                            yield Button("✕", id="btn-cancel-reply", compact=True, flat=True)
-                        with Horizontal(id="rec-bar"):
-                            yield Static("", id="rec-text")
-                            yield Button(f"{ICONS['send']} Send", id="btn-rec-send", classes="rec-btn", compact=True, flat=True)
-                            yield Button(f"{ICONS['close']} Cancel", id="btn-rec-cancel", classes="rec-btn", compact=True, flat=True)
-                        with Horizontal(id="composer"):
-                            yield Button(ICONS["attach"], id="btn-attach", classes="comp-btn", compact=True,
-                                         tooltip="File & Folder Manager (Ctrl+F)")
-                            yield Button(ICONS["code"], id="btn-code", classes="comp-btn", compact=True,
-                                         tooltip="Paste code snippet")
-                            yield Button("☺", id="btn-emoji", classes="comp-btn", compact=True,
-                                         tooltip="Send emoji / icon")
-                            yield Input(placeholder="Message #general...",
-                                        id="input", suggester=Complete(self))
-                            yield Button("Mic", id="btn-voice", classes="comp-btn comp-mic", compact=True,
-                                         tooltip="Record voice message (Ctrl+R)")
-                            yield Button(ICONS["send"], id="btn-send", classes="comp-btn comp-send", compact=True,
-                                         tooltip="Send message")
+                yield views.NavRail(id="nav")
+                with ContentSwitcher(initial="v-chat", id="views"):
+                    with Horizontal(id="v-chat"):
+                        with Vertical(id="side"):
+                            with VerticalScroll(id="side-scroll"):
+                                yield Static(id="channels-head")
+                                with Vertical(id="channels"):
+                                    for rm in self.rooms:
+                                        yield RoomButton(rm, active=(rm == self.current_room))
+                                yield Static(id="people")
+                                yield Button("", id="btn-offline", compact=True, flat=True)
+                                yield Vertical(id="offline-box")
+                            with Vertical(id="side-bottom"):
+                                with Horizontal(id="side-btns"):
+                                    yield Button("/invite", id="btn-side-invite", compact=True, classes="side-act")
+                                    yield Button("F2 Keys", id="btn-side-sec", compact=True, classes="side-act")
+                                yield Static(id="side-footer")
+                        with Vertical(id="main"):
+                            with Horizontal(id="chan-bar"):
+                                yield Static(id="chan-info")
+                                yield Button("⌕ Search ^K", id="btn-chan-search", compact=True, flat=True)
+                                yield Button("⌘ Actions ^P", id="btn-chan-actions", compact=True, flat=True)
+                            with Horizontal(id="pin-bar"):
+                                yield Static("", id="pin-text")
+                                yield Button("p View", id="btn-pin-jump", compact=True, flat=True)
+                                yield Button("✕", id="btn-pin-close", compact=True, flat=True)
+                            yield VerticalScroll(id="chat")
+                            with Horizontal(id="jump-bar"):
+                                yield Button("↓ Jump to latest", id="btn-jump-bottom", compact=True, flat=True)
+                            yield Static(id="typing")
+                            with Vertical(id="composer-wrap"):
+                                with Horizontal(id="mode-row"):
+                                    yield Static(id="mode")
+                                    yield Static("", id="draft-status")
+                                with Horizontal(id="reply-bar"):
+                                    yield Static("", id="reply-text")
+                                    yield Button("✕", id="btn-cancel-reply", compact=True, flat=True)
+                                with Horizontal(id="rec-bar"):
+                                    yield Static("", id="rec-text")
+                                    yield Button(f"{ICONS['send']} Send", id="btn-rec-send", classes="rec-btn", compact=True, flat=True)
+                                    yield Button(f"{ICONS['close']} Cancel", id="btn-rec-cancel", classes="rec-btn", compact=True, flat=True)
+                                with Horizontal(id="composer"):
+                                    yield Button(ICONS["attach"], id="btn-attach", classes="comp-btn", compact=True,
+                                                 tooltip="File & Folder Manager (Ctrl+F)")
+                                    yield Button(ICONS["code"], id="btn-code", classes="comp-btn", compact=True,
+                                                 tooltip="Paste code snippet")
+                                    yield Button("☺", id="btn-emoji", classes="comp-btn", compact=True,
+                                                 tooltip="Send emoji / icon")
+                                    yield Input(placeholder="Message #general...",
+                                                id="input", suggester=Complete(self))
+                                    yield Button("Mic", id="btn-voice", classes="comp-btn comp-mic", compact=True,
+                                                 tooltip="Record voice message (Ctrl+R)")
+                                    yield Button(ICONS["send"], id="btn-send", classes="comp-btn comp-send", compact=True,
+                                                 tooltip="Send message")
+                    yield views.TodayView(id="v-today")
+                    yield views.ReviewView(id="v-review")
+                    yield views.JobsView(id="v-jobs")
+                    yield views.TasksView(id="v-tasks")
+                    yield views.SetupView(id="v-setup")
             yield Footer()
         with Container(id="splash"):
             yield Static(id="splash-card")
@@ -2431,6 +2710,10 @@ class ChatApp(App):
         self.w_typing = self.query_one("#typing", Static)
         self.w_input = self.query_one("#input", Input)
         self.w_splash = self.query_one("#splash")
+        self.apply_density()
+        self.query_one("#nav", views.NavRail).set_active("chat", {})
+        self.set_interval(2.0, self.refresh_workspace_badges)
+        self.run_worker(self._poll_git_info(), group="git", exclusive=True)
         try:
             name = (IDENTITY_DIR / "theme").read_text().strip()
             if name in THEMES:
@@ -2718,6 +3001,28 @@ class ChatApp(App):
         brand = Text.assemble(("◆ TERMCHAT / RAEV", f"bold {T['accent']}"),
                               (f"  {self.username} @ {self.display_addr}", T["faint"]))
         self.query_one("#brand", Static).update(brand)
+        try:
+            pgit = self.query_one("#p-git", Static)
+            if self.git_info:
+                pgit.display = True
+                kind = "warn" if self.git_info["dirty"] else "info"
+                pgit.update(Text(self.git_info["short"], style=Style(meta={"@click": "app.git_workspace"})))
+                pgit.set_classes(f"pill {kind}")
+            else:
+                pgit.display = False
+        except NoMatches:
+            pass
+        try:
+            ptest = self.query_one("#p-test", Static)
+            if self.last_test_badge:
+                t_txt, t_kind = self.last_test_badge
+                ptest.display = True
+                ptest.update(Text(t_txt, style=Style(meta={"@click": "app.show_view('jobs')"})))
+                ptest.set_classes(f"pill {t_kind}")
+            else:
+                ptest.display = False
+        except NoMatches:
+            pass
         new = self.query_one("#p-new", Static)
         new.display = self.unread > 0
         new.update(f"{self.unread} new")
@@ -2971,7 +3276,7 @@ class ChatApp(App):
         head = Text()
         head.append(f"{hhmm(d)}  ", style=T["faint"])
         author_lbl = "You" if mine else d["name"]
-        head.append(f"{author_lbl:<10}", style=f"bold {T['accent'] if mine else color_for(d['name'])}")
+        head.append(f"{author_lbl:<10}", style=f"bold {self.chat_color_for(d['name'], mine)}")
         if d.get("deleted"):
             parts = [Text("⊘ This message was deleted", style=f"italic {T['faint']}")]
             cls = "mine" if mine else "theirs"
@@ -3118,6 +3423,7 @@ class ChatApp(App):
                              react_pills=self._react_pills(mid),
                              file_ref=extract_file_line(cbody) if cbody else None,
                              is_secret=decode_secret(cbody) is not None if cbody else False)
+            self._apply_box_color(bub, d["name"], mine)
             self.mount_row(bub, "right" if mine else "left")
             if mid is not None:
                 self.bubbles[mid] = (bub, s)
@@ -3134,6 +3440,7 @@ class ChatApp(App):
                              snippet=snippet, peer=peer, can_act=can_act,
                              mine=mine, deleted=bool(d.get("deleted")),
                              react_pills=self._react_pills(mid))
+            self._apply_box_color(bub, d["frm"], mine)
             self.mount_row(bub, "right" if mine else "left")
             if mid is not None:
                 self.bubbles[mid] = (bub, s)
@@ -3492,6 +3799,9 @@ class ChatApp(App):
             mine = d["name"] == self.username
             self.typing.pop(d["name"], None)
             text, tag = self.read_group(d)
+            if tag != "(locked)" and text.startswith("__TERMCHAT_SYNC__:"):
+                self._handle_sync_packet(text[len("__TERMCHAT_SYNC__:"):])
+                return
             if self._syncing_history and d.get("ct") and not d.get("deleted"):
                 self._history_enc_total += 1
                 if tag != "(locked)":
@@ -3590,6 +3900,7 @@ class ChatApp(App):
             if d.get("pinned"):
                 if mid not in self.pinned_mids:
                     self.pinned_mids.append(mid)
+                    self.ws_state.log_incident(f"message #{mid} pinned")
             elif mid in self.pinned_mids:
                 self.pinned_mids.remove(mid)
             self.render_pin_bar()
@@ -4096,6 +4407,19 @@ class ChatApp(App):
                     if getattr(bub, "file_ref", None):
                         p, ln = bub.file_ref
                         self.push_screen(FilePreviewScreen(p, ln))
+            elif btn.action_kind == "open_review":
+                entry = self.bubbles.get(btn.msg_mid)
+                target_file = None
+                if entry and getattr(entry[0], "file_ref", None):
+                    target_file = str(entry[0].file_ref[0])
+                self.show_view("review")
+                if target_file:
+                    try:
+                        rv = self.query_one("#v-review", views.ReviewView)
+                        if target_file in self.ws_state.diff.get("patches", {}):
+                            rv.show_file(target_file)
+                    except Exception:
+                        pass
             elif btn.action_kind == "copy":
                 entry = self.bubbles.get(btn.msg_mid)
                 if entry:
@@ -4479,7 +4803,12 @@ class ChatApp(App):
             self.run_worker(self._run_ai_query(prompt, ctx, share=share_out), group="ai")
         elif cmd in ("/search", "/find"):
             self.action_search_chat(arg)
+        elif cmd == "/color":
+            self.action_assign_colors()
         elif cmd == "/git":
+            if arg.lower() in ("ui", "gui", "modal"):
+                self.action_git_workspace()
+                return
             import shutil, subprocess
             git_bin = shutil.which("git")
             if not git_bin:
@@ -4489,8 +4818,8 @@ class ChatApp(App):
             git_cmd = [git_bin, "status", "-sb"]
             title = "git status"
             if sub == "diff":
-                git_cmd = [git_bin, "diff", "--stat"]
-                title = "git diff --stat"
+                git_cmd = [git_bin, "diff", "--no-color"]
+                title = "git diff"
             elif sub == "log":
                 git_cmd = [git_bin, "log", "-n", "5", "--oneline"]
                 title = "git log"
@@ -4502,7 +4831,7 @@ class ChatApp(App):
             if not out:
                 out = "(clean working tree)"
             if self.joined:
-                await self.send_snippet(title, "bash", out)
+                await self.send_snippet(title, "diff" if sub == "diff" else "bash", out)
             else:
                 self.add_info(title.upper(), [[(line, "text")] for line in out.splitlines()[:12]])
         elif cmd == "/mentions":
@@ -4631,6 +4960,283 @@ class ChatApp(App):
             await self.send_group(text)
 
     # ------------------------------------------------------------ actions
+    # ------------------------------------------------------------ workspace views (Today / Review / Jobs / Tasks / Setup)
+    def apply_density(self):
+        self.set_class(self.ws_state.settings.get("density") == "compact", "density-compact")
+
+    def action_show_view(self, name: str):
+        self.show_view(name)
+
+    def show_view(self, name: str):
+        if self.splash_open or len(self.screen_stack) > 1:
+            return
+        if name not in dict(views.VIEWS):
+            return
+        self.current_view = name
+        self.query_one("#views", ContentSwitcher).current = f"v-{name}"
+        if name == "chat":
+            self.w_input.focus()
+        else:
+            view = self.query_one(f"#v-{name}")
+            res = view.refresh_view()
+            if asyncio.iscoroutine(res):
+                self.run_worker(res, exclusive=True, group=f"refresh-{name}")
+            first = {"today": "#needs-list", "review": "#rv-files", "jobs": "#jobs-list",
+                     "tasks": "#col-0", "setup": "#setup-list"}[name]
+            self.call_after_refresh(lambda: self.query_one(first).focus())
+        self.refresh_workspace_badges()
+
+    def get_system_commands(self, screen):
+        yield from super().get_system_commands(screen)
+        yield (
+            "Git + GitHub + Chat Workspace (Ctrl+G)",
+            self.action_git_workspace,
+            "Inspect git status/diff/log, GitHub PRs/issues, commit/pull/push, and share to chat",
+        )
+        yield (
+            "Assign Chat & Task Box Colors (/color)",
+            self.action_assign_colors,
+            "Customize chat bubble and .task box colors for yourself or contributors",
+        )
+
+    def chat_color_for(self, name: str, mine: bool = False) -> str:
+        custom = (self.ws_state.settings.get("user_colors") or {}).get((name or "").lower(), {})
+        if custom.get("chat"):
+            return custom["chat"]
+        return T["accent"] if mine else color_for(name)
+
+    def _apply_box_color(self, box: MessageBox, author: str, mine: bool = False):
+        custom = (self.ws_state.settings.get("user_colors") or {}).get((author or "").lower(), {})
+        col_hex = custom.get("chat") or (T["accent"] if mine else color_for(author))
+        if col_hex:
+            try:
+                from textual.color import Color
+                base_bg = Color.parse(T["bg"])
+                user_col = Color.parse(col_hex)
+                box.styles.background = base_bg.blend(user_col, factor=0.30 if mine else 0.24)
+                box.styles.border = ("none", col_hex)
+            except Exception:
+                pass
+
+    def action_assign_colors(self):
+        if self.splash_open or len(self.screen_stack) > 1:
+            return
+        cur_chat = self.ws_state.get_user_color(self.username, "chat")
+        cur_task = self.ws_state.get_user_color(self.username, "task")
+
+        def _done(res):
+            if res:
+                user, chat_c, task_c = res
+                self.ws_state.set_user_color(user, chat_c, task_c)
+                for bub, spec in self.bubbles.values():
+                    d = spec.get("d") or {}
+                    auth = d.get("name") or d.get("frm") or ""
+                    if auth.lower() == user:
+                        self._apply_box_color(bub, auth, auth == self.username)
+                if self.current_view == "tasks":
+                    self.query_one("#v-tasks").refresh_view()
+                if self.joined:
+                    self.run_worker(self._broadcast_sync({"kind": "colors", "user": user, "chat": chat_c, "task": task_c}), group="net")
+                self.notify(f"Saved colors for {user}")
+            if not self.splash_open:
+                self.w_input.focus()
+
+        self.push_screen(views.ColorAssignScreen(self.username, cur_chat, cur_task), _done)
+
+    async def _broadcast_sync(self, payload: dict):
+        if not self.joined or self.ws is None:
+            return
+        try:
+            await self.send_group("__TERMCHAT_SYNC__:" + json.dumps(payload, separators=(",", ":")))
+        except Exception:
+            pass
+
+    def sync_tasks_to_room(self):
+        if self.joined:
+            self.run_worker(self._broadcast_sync({"kind": "tasks", "items": self.ws_state.tasks[-60:]}), group="net")
+
+    def sync_review_to_room(self, file_path: str, state: str):
+        if self.joined:
+            self.run_worker(self._broadcast_sync({"kind": "review", "user": self.username, "file": file_path, "state": state}), group="net")
+
+    def _handle_sync_packet(self, raw_json: str):
+        try:
+            data = json.loads(raw_json)
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        kind = data.get("kind")
+        if kind == "colors":
+            user = str(data.get("user") or "").strip().lower()
+            chat_c = str(data.get("chat") or "").strip()
+            task_c = str(data.get("task") or "").strip()
+            if user:
+                self.ws_state.set_user_color(user, chat_c, task_c)
+                for bub, spec in self.bubbles.values():
+                    d = spec.get("d") or {}
+                    auth = d.get("name") or d.get("frm") or ""
+                    if auth.lower() == user:
+                        self._apply_box_color(bub, auth, auth == self.username)
+                if self.current_view == "tasks":
+                    self.query_one("#v-tasks").refresh_view()
+        elif kind == "tasks":
+            items = data.get("items")
+            if isinstance(items, list):
+                existing = {(t.get("owner", ""), t.get("title", "")): t for t in self.ws_state.tasks}
+                changed = False
+                for it in items:
+                    if not isinstance(it, dict) or not it.get("title"):
+                        continue
+                    key = (str(it.get("owner") or "").lower(), str(it["title"]))
+                    if key in existing:
+                        if existing[key].get("col") != it.get("col"):
+                            existing[key]["col"] = int(it.get("col", 0))
+                            changed = True
+                    else:
+                        self.ws_state.add_task(str(it["title"]), key[0], str(it.get("due") or ""), int(it.get("col", 0)), str(it.get("thread") or ""))
+                        changed = True
+                if changed:
+                    self.ws_state.save_tasks()
+                    if self.current_view == "tasks":
+                        self.query_one("#v-tasks").refresh_view()
+        elif kind == "review":
+            user = str(data.get("user") or "").strip().lower()
+            if user and user != self.username:
+                self.peer_reviews[user] = {
+                    "file": str(data.get("file") or ""),
+                    "state": str(data.get("state") or "reviewing"),
+                }
+                if self.current_view == "review":
+                    try:
+                        self.query_one("#v-review", views.ReviewView).render_reviewers()
+                    except NoMatches:
+                        pass
+
+    async def _poll_git_info(self):
+        self._git_last_poll = time.time()
+        info = await asyncio.to_thread(git_repo_info)
+        if info != self.git_info:
+            self.git_info = info
+            try:
+                self.refresh_top()
+            except NoMatches:
+                pass
+
+    async def _share_git_to_chat(self, title: str, body: str):
+        lang = "diff" if "diff" in title.lower() else "bash"
+        if self.joined:
+            await self.send_snippet(title, lang, body)
+        else:
+            self.add_info(title.upper(), [[(line, "text")] for line in body.splitlines()[:12]])
+
+    def action_git_workspace(self):
+        if self.splash_open or len(self.screen_stack) > 1:
+            return
+        def _done(res):
+            self.run_worker(self._poll_git_info(), group="git", exclusive=True)
+            if isinstance(res, tuple) and len(res) == 3 and res[0] == "share":
+                _, title, body = res
+                self.run_worker(self._share_git_to_chat(title, body), group="net")
+            elif isinstance(res, tuple) and len(res) == 2 and res[0] == "review":
+                _, base_ref = res
+                try:
+                    rv = self.query_one("#v-review", views.ReviewView)
+                    rv.diff_base = base_ref
+                    rv.query_one("#rv-base", views.Button).label = "b Base: HEAD" if base_ref == "HEAD" else "b Base: Branch"
+                except NoMatches:
+                    pass
+                self.show_view("review")
+                return
+            if not self.splash_open:
+                self.w_input.focus()
+        self.push_screen(GitScreen(self.current_room), _done)
+
+    def refresh_workspace_badges(self):
+        if time.time() - self._git_last_poll >= 4.0:
+            self.run_worker(self._poll_git_info(), group="git", exclusive=True)
+        try:
+            badges = {"chat": sum(self.room_unread.values()) + sum(self.dm_unread.values()),
+                      "jobs": len(self.ws_state.failed_jobs()),
+                      "tasks": len(self.ws_state.due_for_me())}
+            self.query_one("#nav", views.NavRail).set_active(self.current_view, badges)
+            if self.current_view == "today":
+                self.query_one("#v-today").refresh_view()
+        except NoMatches:
+            pass
+
+    def action_run_recipe(self, which: str):
+        if self.splash_open or len(self.screen_stack) > 1:
+            return
+        self.show_view("jobs")
+        self.query_one("#v-jobs").run_recipe(which)
+
+    def open_target(self, target: str):
+        kind, _, val = target.partition(":")
+        if kind == "view":
+            self.show_view(val)
+        elif kind == "room":
+            self.show_view("chat")
+            if val != self.current_room:
+                self.run_worker(self.switch_room(val), group="room")
+
+    def on_job_done(self, job: dict):
+        self.ws_state.log_incident(f"test {job['name']} {job['status']} in {job['dur']:.1f}s")
+        s_info = views.summarize_test_output(job.get("name", ""), "\n".join(job["out"]), job["code"])
+        if s_info["all_passed"]:
+            self.last_test_badge = (f"✔ TESTS {s_info['passed'] or 'PASS'}", "ok")
+        else:
+            self.last_test_badge = (f"✖ TESTS {s_info['failed'] or 'FAIL'}", "bad")
+        try:
+            self.refresh_top()
+        except NoMatches:
+            pass
+        if job["status"] == "failed" and self.ws_state.settings.get("alert_failed_jobs") and (self.blurred or self.current_view != "jobs"):
+            notify_desktop("TermChat test failed", f"{job['name']} (exit {job['code']})")
+            self.notify(f"{job['name']} failed · press 4", severity="error")
+        self.refresh_workspace_badges()
+
+    def post_to_room(self, text: str):
+        if not self.joined:
+            self.notify("Not connected to the relay yet. Nothing was sent.", severity="warning")
+            return
+        self.run_worker(self.send_group(text), group="net")
+        self.notify(f"Sent to #{self.current_room}")
+
+    async def share_to_room(self, text: str, ttl: int = 0):
+        if not self.joined:
+            self.notify("Not connected to the relay yet. Nothing was sent.", severity="warning")
+            return
+        await self.send_group(encode_secret(text, ttl) if ttl else text)
+        self.notify(f"Sent to #{self.current_room}")
+
+    async def ask_ai_private(self, question: str, context: str, backend: str, jobs_view):
+        jobs_view.show_ai_answer("thinking…")
+        ans = await self._run_ai_query(question, context, share=False, backend=backend, quiet=True)
+        jobs_view.show_ai_answer(ans or "")
+
+    def standup_draft(self):
+        text = self.query_one("#v-tasks").standup_text()
+
+        def done(res):
+            if res and not res.get("copy_only"):
+                self.run_worker(self.share_to_room("📋 STANDUP\n" + res["text"]), group="net")
+        self.push_screen(views.ShareScreen(f"Send standup to #{self.current_room}?", text, max(0, len(self.online) - 1),
+                                           mask=False, allow_ttl=False, allow_attach=False), done)
+
+    def open_in_editor(self, path: Path, line: int = 1):
+        import shlex
+        import subprocess
+        tpl = self.ws_state.settings.get("editor") or "code -g"
+        try:
+            if "{file}" in tpl:
+                argv = shlex.split(tpl.replace("{file}", shlex.quote(str(path))).replace("{line}", str(line)))
+            else:
+                argv = shlex.split(tpl) + [f"{path}:{line}"]
+            subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        except Exception as e:
+            self.notify(f"Could not open editor ({e}). Setup → Developer → editor", severity="error")
+
     def action_about(self):
         self.push_screen(AboutScreen())
 
@@ -4765,13 +5371,14 @@ class ChatApp(App):
         else:
             self.add_info("WATCH RESULT", [[(msg, "text")]])
 
-    async def _run_ai_query(self, prompt: str, context: str, share: bool = False):
+    async def _run_ai_query(self, prompt: str, context: str, share: bool = False,
+                            backend: str = "auto", quiet: bool = False):
         full_prompt = f"{prompt}\n\nLatest chat context:\n{context}" if context else prompt
 
         def _call_ai() -> str:
             import urllib.request
-            gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-            openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+            gemini_key = os.environ.get("GEMINI_API_KEY", "").strip() if backend in ("auto", "gemini") else ""
+            openai_key = os.environ.get("OPENAI_API_KEY", "").strip() if backend in ("auto", "openai") else ""
             if gemini_key:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}"
                 body = json.dumps({"contents": [{"parts": [{"text": full_prompt}]}]}).encode()
@@ -4798,11 +5405,18 @@ class ChatApp(App):
         try:
             ans = await asyncio.to_thread(_call_ai)
         except Exception as e:
-            self.add_error(f"AI unavailable ({e}). Set GEMINI_API_KEY, OPENAI_API_KEY, or run Ollama locally.")
+            msg = f"AI unavailable ({e}). Set GEMINI_API_KEY, OPENAI_API_KEY, or run Ollama locally."
+            if quiet:
+                return msg
+            self.add_error(msg)
             return
         if not ans:
+            if quiet:
+                return "AI returned an empty response"
             self.add_error("AI returned an empty response")
             return
+        if quiet:
+            return ans
         if share and self.joined:
             await self.send_group(f"🤖 AI ({prompt[:40]}):\n{ans[:3500]}")
         else:
